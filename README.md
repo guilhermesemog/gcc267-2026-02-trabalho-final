@@ -1,5 +1,7 @@
 # RU Digital — Restaurante Universitário
 
+[![CI](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/actions/workflows/ci.yml/badge.svg)](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/actions/workflows/ci.yml)
+
 Projeto da disciplina **GCC267 — Projeto Integrador I** (DCC/UFLA, 2026/2, Turma 14A).
 Domínio: **D6 — Restaurante Universitário**.
 
@@ -34,6 +36,9 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
 - **Persistência dupla (PostgreSQL + fallback em memória)**:
   - Quando configurado (padrão no Docker Compose), cada contexto utiliza sua própria instância PostgreSQL (`Database per Service`), com criação automática de tabelas e carga inicial idempotente na subida do servidor.
   - Quando executado localmente sem variáveis de banco de dados, opera com armazenamento isolado em memória RAM por contexto.
+- **Turnos e reserva de porções (RF-17/RF-18)**: capacidade por turno, reserva idempotente por pedido, expiração de 10 min para reservas não pagas e liberação automática nas compensações. A SAGA reserva a porção **antes** de cobrar; sem vagas, a comanda vai para `FALHOU` e nada é debitado.
+- **Idempotência e ledger (RF-15/RF-16)**: cobrança e estorno registrados por `orderId + paymentAttemptId`, com chave única no banco; ledger append-only de créditos, débitos e estornos.
+- **Read model CQRS (RF-21/RF-22)**: projeção desnormalizada `readmodel.pedidos` em uma consulta só (pedido + pagamento + preparo), alimentada por eventos com envelope padrão e reconstruível por replay. Atualmente o barramento é em processo; a troca por broker/outbox está prevista para o D4.
 
 ## Contextos, serviços e bancos
 
@@ -85,6 +90,35 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 - `npm run lint` — executa verificação de tipos TypeScript (`tsc --noEmit`).
 - `npm run build` — gera o build de produção do frontend em `dist/`.
 - `npm start` — inicia o servidor em modo produção servindo `dist/`.
+- `npm test` — suíte de testes (caracterização + idempotência/ledger + reservas; os testes de PostgreSQL ficam ignorados sem as variáveis de banco).
+- `npm run test:pg` — testes de integração contra os PostgreSQL do Compose (executados em série para evitar corrida de DDL). Requer `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO` e `DATABASE_URL_PREPARO`.
+- `npm run test:e2e` — testes ponta a ponta no navegador (Playwright). Sobem automaticamente uma instância própria em `http://127.0.0.1:3100`, sem interferir na instância de desenvolvimento da porta 3000.
+
+Os E2E cobrem: primeiro acesso e login, sessão sobrevive a recarregar a página (regressão corrigida), pedido do aluno com código de retirada, compensação por indisponibilidade do Pagamento, avanço de status na cozinha, retirada duplicada e replay do read model.
+
+> **Correção de bug:** a sessão agora fica no `sessionStorage` e é restaurada via `/api/auth/me` no carregamento. Além disso, o Vite não recarrega a página quando arquivos de servidor/testes/documentação são editados — isso evitava o "refresh constante" que impedia o login durante o desenvolvimento.
+
+### Testes de integração com PostgreSQL
+
+```bash
+docker compose up -d postgres-pedido postgres-pagamento postgres-preparo
+DATABASE_URL_PEDIDO='postgresql://ru_pedido:ru_pedido_dev@127.0.0.1:5433/pedido_db' \
+DATABASE_URL_PAGAMENTO='postgresql://ru_pagamento:ru_pagamento_dev@127.0.0.1:5434/pagamento_db' \
+DATABASE_URL_PREPARO='postgresql://ru_preparo:ru_preparo_dev@127.0.0.1:5435/preparo_db' \
+npm run test:pg
+```
+
+A suíte cobre: cobrança/estorno idempotentes (inclusive 3 chamadas concorrentes) e 200 reservas simultâneas para 150 vagas sem estourar a capacidade.
+
+Endpoints adicionais:
+
+- `GET /api/preparo/turnos?data=&refeicao=` — turnos com vagas disponíveis.
+- `POST /api/preparo/turnos` (perfil `gestao`) — cria turno com capacidade.
+- `POST /api/saga/fazer-pedido` aceita `turnoId` opcional; sem ele, a SAGA usa o primeiro turno com vagas.
+- `POST /api/pedido/comandas/:id/cancelar` (perfil `aluno`) — cancela com estorno e liberação da reserva, respeitando o prazo de 15 min antes do turno.
+- `POST /api/preparo/balcao/retirada` (perfil `cozinha`) — valida o código único de retirada e impede retirada duplicada. O código aparece na tela de preparo do pedido.
+- `GET /api/bff/meus-pedidos` (perfil `aluno`) e `GET /api/bff/painel-turno/:turnoId` (perfis `cozinha`/`gestao`) — consulta agregada do read model.
+- `POST /api/bff/reconstruir` (perfil `gestao`) — limpa a projeção e reconstrói todos os pedidos a partir dos eventos; responde quantos eventos foram processados.
 
 ## Estrutura do projeto
 
@@ -100,7 +134,12 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 
 - [`docs/visao-produto.md`](docs/visao-produto.md) — problema, público-alvo e transação distribuída
 - [`docs/equipe.md`](docs/equipe.md) — integrantes e organização do time
-- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADRs)
+- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 009)
+- [`docs/dominio/`](docs/dominio/) — Event Storming e diagramas C4 (níveis 1 e 2)
+- [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
+- [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários
+- [`docs/progresso.md`](docs/progresso.md) — entregas, evidências, cobertura da rubrica e pendências
+- [`docs/abordagem-tdd.md`](docs/abordagem-tdd.md) — metodologia TDD, camadas de teste e histórico incremental vermelho → verde
 
 ## Equipe
 

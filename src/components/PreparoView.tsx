@@ -211,6 +211,11 @@ export function PreparoView({
                         <div className="mt-0.5 font-mono text-xs text-slate-400 tabular-nums">
                           {formatTime(item.criadoEm)}
                         </div>
+                        {item.codigoRetirada && (
+                          <div className="mt-1 font-mono text-xs font-semibold text-teal-700">
+                            Retirada: {item.codigoRetirada}
+                          </div>
+                        )}
                       </td>
                       {isCozinha && (
                         <td className="px-5 py-3.5 align-top whitespace-nowrap">

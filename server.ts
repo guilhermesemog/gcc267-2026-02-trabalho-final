@@ -9,10 +9,17 @@ import { pedidoContext } from './src/server/contexts/pedido';
 import { preparoContext } from './src/server/contexts/preparo';
 import { checkDatabasesHealth } from './src/server/db/pools';
 import {
+  initReadModel,
+  obterMeusPedidos,
+  obterPainelTurno,
+  reconstruirReadModel,
+} from './src/server/readmodel/readModel';
+import {
   executarFazerPedidoSaga,
   initSagaStore,
   listarExecucoesSaga,
 } from './src/server/saga/fazerPedidoSaga';
+import { executarCancelarPedidoSaga } from './src/server/saga/cancelarPedidoSaga';
 import { CategoriaRefeicao, RoleUsuario, StatusPreparo, UsuarioAutenticado } from './src/types/ru';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -54,7 +61,7 @@ async function startServer() {
     pagamentoContext.init(),
     preparoContext.init(),
   ]);
-  await Promise.all([authContext.init(), initSagaStore()]);
+  await Promise.all([authContext.init(), initSagaStore(), initReadModel()]);
 
   const app = express();
   const port = Number(process.env.PORT) || 3000;
@@ -288,6 +295,26 @@ async function startServer() {
     res.json({ comandas: await pedidoContext.listarComandas() });
   });
 
+  app.post(
+    '/api/pedido/comandas/:id/cancelar',
+    requireAuth,
+    requireRole('aluno'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const resultado = await executarCancelarPedidoSaga({
+          comandaId: String(req.params.id),
+          usuarioId: req.authUser!.id,
+        });
+        return res.json(resultado);
+      } catch (err) {
+        const status = (err as { status?: number })?.status || 422;
+        const code = (err as { code?: string })?.code || 'ERRO_CANCELAMENTO';
+        const msg = err instanceof Error ? err.message : 'Não foi possível cancelar o pedido.';
+        return res.status(status).json({ error: msg, code });
+      }
+    }
+  );
+
   // --- Contexto Pagamento ---
   app.get(
     '/api/pagamento/carteira',
@@ -344,6 +371,42 @@ async function startServer() {
   );
 
   // --- Contexto Preparo ---
+  app.get('/api/preparo/turnos', requireAuth, async (req, res) => {
+    const { data, refeicao } = req.query as { data?: string; refeicao?: string };
+    res.json({ turnos: await preparoContext.listarTurnos(data, refeicao) });
+  });
+
+  app.post('/api/preparo/turnos', requireAuth, requireRole('gestao'), async (req, res) => {
+    const { data, refeicao, inicio, fim, capacidade } = req.body as {
+      data?: string;
+      refeicao?: string;
+      inicio?: string;
+      fim?: string;
+      capacidade?: number;
+    };
+    if (!data || !refeicao || !inicio || !fim || capacidade === undefined) {
+      return res.status(400).json({
+        error: 'Informe data, refeição, início, fim e capacidade do turno.',
+        code: 'TURNO_INCOMPLETO',
+      });
+    }
+    try {
+      const turno = await preparoContext.criarTurno({
+        data,
+        refeicao,
+        inicio,
+        fim,
+        capacidade: Number(capacidade),
+      });
+      return res.status(201).json({ turno });
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 400;
+      const code = (err as { code?: string })?.code || 'ERRO_TURNO';
+      const msg = err instanceof Error ? err.message : 'Não foi possível criar o turno.';
+      return res.status(status).json({ error: msg, code });
+    }
+  });
+
   app.get(
     '/api/preparo/meus-pedidos',
     requireAuth,
@@ -393,6 +456,36 @@ async function startServer() {
     }
   );
 
+  app.post('/api/preparo/balcao/retirada', requireAuth, requireRole('cozinha'), async (req, res) => {
+    const { codigo } = req.body as { codigo?: string };
+    if (!codigo || !codigo.trim()) {
+      return res.status(400).json({ error: 'Informe o código de retirada.', code: 'CODIGO_AUSENTE' });
+    }
+    try {
+      const item = await preparoContext.retirarPorCodigo(codigo.trim());
+      return res.json({ item });
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 422;
+      const code = (err as { code?: string })?.code || 'ERRO_RETIRADA';
+      const msg = err instanceof Error ? err.message : 'Não foi possível concluir a retirada.';
+      return res.status(status).json({ error: msg, code });
+    }
+  });
+
+  // --- BFF / Read model (CQRS) ---
+  app.get('/api/bff/meus-pedidos', requireAuth, requireRole('aluno'), async (req: AuthenticatedRequest, res) => {
+    res.json({ pedidos: await obterMeusPedidos(req.authUser!.id) });
+  });
+
+  app.get('/api/bff/painel-turno/:turnoId', requireAuth, requireRole('cozinha', 'gestao'), async (req, res) => {
+    res.json({ pedidos: await obterPainelTurno(String(req.params.turnoId)) });
+  });
+
+  app.post('/api/bff/reconstruir', requireAuth, requireRole('gestao'), async (_req, res) => {
+    const processados = await reconstruirReadModel();
+    res.json({ ok: true, eventosProcessados: processados });
+  });
+
   // --- SAGA: Fazer Pedido ---
   app.get('/api/saga/execucoes', requireAuth, requireRole('gestao'), async (_req, res) => {
     res.json({ execucoes: await listarExecucoesSaga() });
@@ -403,9 +496,10 @@ async function startServer() {
     requireAuth,
     requireRole('aluno'),
     async (req: AuthenticatedRequest, res) => {
-      const { itens, observacao } = req.body as {
+      const { itens, observacao, turnoId } = req.body as {
         itens?: Array<{ refeicaoId: string; quantidade: number }>;
         observacao?: string;
+        turnoId?: string;
       };
 
       if (!Array.isArray(itens) || itens.length === 0) {
@@ -420,6 +514,7 @@ async function startServer() {
           usuarioId: req.authUser!.id,
           itens,
           observacao,
+          turnoId,
         });
         if (!resultado.ok) {
           const httpStatus = resultado.codigoErro === 'SERVICO_INDISPONIVEL' ? 503 : 422;

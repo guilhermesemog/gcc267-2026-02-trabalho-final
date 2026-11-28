@@ -1,0 +1,134 @@
+import { expect, test } from '@playwright/test';
+
+const SENHA = 'E2E123!';
+const GESTOR = 'gestor@ru.ufla.br';
+const ALUNO = 'ana.clara@estudante.ufla.br';
+const COZINHA = 'cozinha@ru.ufla.br';
+
+const nav = (page: import('@playwright/test').Page) =>
+  page.getByRole('navigation', { name: 'Navegação do sistema' });
+
+async function entrar(
+  page: import('@playwright/test').Page,
+  request: import('@playwright/test').APIRequestContext,
+  email: string
+) {
+  await request.post('/api/auth/claim-password', {
+    data: { email, senha: SENHA },
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: new RegExp(email.replace(/\./g, '\\.')) }).click();
+  await page.locator('#login-senha').fill(SENHA);
+  const confirmar = page.locator('#login-confirmar-senha');
+  if (await confirmar.count()) await confirmar.fill(SENHA);
+  await page.getByRole('button', { name: /Entrar|Salvar senha e entrar/ }).last().click();
+  await expect(nav(page)).toBeVisible();
+}
+
+async function fazerPedidoNaTela(page: import('@playwright/test').Page) {
+  await page.getByRole('button', { name: 'Adicionar' }).first().click();
+  await page.getByRole('button', { name: 'Fazer Pedido' }).click();
+}
+
+async function tokenApi(
+  request: import('@playwright/test').APIRequestContext,
+  email: string
+) {
+  const res = await request.post('/api/auth/login', { data: { email, senha: SENHA } });
+  expect(res.ok()).toBeTruthy();
+  return (await res.json()).token as string;
+}
+
+test.describe.serial('RU Digital — fluxo ponta a ponta', () => {
+  test('primeiro acesso do gestor e sessão sobrevive a recarregar a página', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: new RegExp(GESTOR.replace(/\./g, '\\.')) }).click();
+    await page.locator('#login-senha').fill(SENHA);
+    await page.locator('#login-confirmar-senha').fill(SENHA);
+    await page.getByRole('button', { name: 'Salvar senha e entrar' }).click();
+
+    await expect(nav(page)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Comandas & SAGA' })).toBeVisible();
+
+    // Regressão do bug encontrado na revisão manual: o token era apenas em memória.
+    await page.reload();
+    await expect(nav(page)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Comandas & SAGA' })).toBeVisible();
+  });
+
+  test('aluno faz pedido e consulta o código de retirada em Meus Pedidos', async ({
+    page,
+    request,
+  }) => {
+    await entrar(page, request, ALUNO);
+    await fazerPedidoNaTela(page);
+
+    await page.getByRole('button', { name: 'Meus Pedidos' }).click();
+    await expect(page.getByText(/RET-[0-9A-F]{8}/).first()).toBeVisible();
+    await expect(nav(page)).toBeVisible();
+  });
+
+  test('gestão simula falha no pagamento e a comanda é compensada', async ({ page, request }) => {
+    await entrar(page, request, GESTOR);
+    await page.getByRole('button', { name: 'Comandas & SAGA' }).click();
+    await page.getByRole('button', { name: 'Simular indisponibilidade' }).click();
+    await expect(page.getByRole('button', { name: 'Restaurar serviço' })).toBeVisible();
+
+    await page.getByRole('button', { name: 'Sair da conta' }).click();
+    await entrar(page, request, ALUNO);
+    await fazerPedidoNaTela(page);
+    await expect(page.getByText(/compensada/i).first()).toBeVisible();
+
+    await page.getByRole('button', { name: 'Sair da conta' }).click();
+    await entrar(page, request, GESTOR);
+    await page.getByRole('button', { name: 'Comandas & SAGA' }).click();
+    await page.getByRole('button', { name: 'Restaurar serviço' }).click();
+    await expect(page.getByRole('button', { name: 'Simular indisponibilidade' })).toBeVisible();
+  });
+
+  test('cozinha avança o preparo, balcão retira e BFF reconstrói o read model', async ({
+    page,
+    request,
+  }) => {
+    await entrar(page, request, COZINHA);
+    await expect(nav(page)).toBeVisible();
+
+    const token = await tokenApi(request, COZINHA);
+    const headers = { Authorization: `Bearer ${token}` };
+    const filaRes = await request.get('/api/preparo/fila', { headers });
+    expect(filaRes.ok()).toBeTruthy();
+    const fila = (await filaRes.json()).fila as Array<{
+      id: string;
+      status: string;
+      codigoRetirada?: string;
+    }>;
+    const item = fila.find((p) => p.codigoRetirada);
+    expect(item).toBeTruthy();
+
+    await request.patch(`/api/preparo/fila/${item!.id}/status`, {
+      headers,
+      data: { status: 'em_preparo' },
+    });
+    await request.patch(`/api/preparo/fila/${item!.id}/status`, {
+      headers,
+      data: { status: 'pronto' },
+    });
+    const retirada = await request.post('/api/preparo/balcao/retirada', {
+      headers,
+      data: { codigo: item!.codigoRetirada },
+    });
+    expect(retirada.ok()).toBeTruthy();
+    const duplicada = await request.post('/api/preparo/balcao/retirada', {
+      headers,
+      data: { codigo: item!.codigoRetirada },
+    });
+    expect(duplicada.status()).toBe(409);
+
+    const gestorToken = await tokenApi(request, GESTOR);
+    const replay = await request.post('/api/bff/reconstruir', {
+      headers: { Authorization: `Bearer ${gestorToken}` },
+    });
+    expect(replay.ok()).toBeTruthy();
+    expect(((await replay.json()) as { eventosProcessados: number }).eventosProcessados).toBeGreaterThan(0);
+  });
+});

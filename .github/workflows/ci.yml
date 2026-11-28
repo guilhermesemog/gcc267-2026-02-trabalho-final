@@ -10,15 +10,84 @@ permissions:
   contents: read
 
 jobs:
-  docs:
+  validacao:
+    name: lint · unit · postgres · build · e2e
     runs-on: ubuntu-latest
+
+    services:
+      postgres-pedido:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: pedido_db
+          POSTGRES_USER: ru_pedido
+          POSTGRES_PASSWORD: ru_pedido_dev
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U ru_pedido -d pedido_db"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      postgres-pagamento:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: pagamento_db
+          POSTGRES_USER: ru_pagamento
+          POSTGRES_PASSWORD: ru_pagamento_dev
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U ru_pagamento -d pagamento_db"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+      postgres-preparo:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: preparo_db
+          POSTGRES_USER: ru_preparo
+          POSTGRES_PASSWORD: ru_preparo_dev
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd "pg_isready -U ru_preparo -d preparo_db"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate required documentation
+      - name: Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Instalar dependências
+        run: npm install --no-audit --no-fund
+
+      - name: Verificar documentação obrigatória
         run: |
           test -s README.md
           test -s docs/equipe.md
           test -s docs/visao-produto.md
           test -s docs/adr/0000-registro-de-decisoes.md
+          test -s docs/dominio/event-storming.md
+          test -s docs/dominio/c4.md
+
+      - name: Tipos e lint
+        run: npm run lint
+
+      - name: Testes unitários e de caracterização
+        run: npm test
+
+      - name: Testes de integração com PostgreSQL
+        env:
+          DATABASE_URL_PEDIDO: postgresql://ru_pedido:ru_pedido_dev@127.0.0.1:5433/pedido_db
+          DATABASE_URL_PAGAMENTO: postgresql://ru_pagamento:ru_pagamento_dev@127.0.0.1:5434/pagamento_db
+          DATABASE_URL_PREPARO: postgresql://ru_preparo:ru_preparo_dev@127.0.0.1:5435/preparo_db
+        run: npm run test:pg
+
+      - name: Build de produção
+        run: npm run build
+
+      - name: Navegador para E2E
+        run: npx playwright install --with-deps chromium
+
+      - name: Testes ponta a ponta
+        run: npm run test:e2e

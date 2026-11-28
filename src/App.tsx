@@ -11,7 +11,13 @@ import {
   X,
 } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { api, AuthSessionResponse, formatApiError, setAuthToken } from './api/client';
+import {
+  api,
+  AuthSessionResponse,
+  formatApiError,
+  getAuthToken,
+  setAuthToken,
+} from './api/client';
 import { CardapioCozinhaView } from './components/CardapioCozinhaView';
 import { CardapioPedidoView, ErroPedidoState } from './components/CardapioPedidoView';
 import { CarteiraView } from './components/CarteiraView';
@@ -133,6 +139,25 @@ export function App() {
         setCarregando(false);
       }
     }
+  }, []);
+
+  // Restaura a sessão salva no sessionStorage após F5/HMR; sem isso o reload deslogava o usuário.
+  useEffect(() => {
+    if (!getAuthToken()) return;
+    let ativo = true;
+    void api
+      .obterMe()
+      .then((res) => {
+        if (!ativo) return;
+        setUsuario(res.usuario);
+        setAbaAtiva(ABA_DEFAULT_POR_ROLE[res.usuario.role]);
+      })
+      .catch(() => {
+        if (ativo) setAuthToken(null);
+      });
+    return () => {
+      ativo = false;
+    };
   }, []);
 
   useEffect(() => {

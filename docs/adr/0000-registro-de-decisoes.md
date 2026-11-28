@@ -1,3 +1,38 @@
-# 27/08/2026
+# ADR-000 — Registro de decisões
 
-Definição do tema do trabalho como restaurante
+Data: 27/08/2026 (atualizado em 28/11/2026)
+
+## Contexto
+
+A equipe precisava escolher o domínio do Projeto Integrador I (GCC267, 2026/2, Turma 14A) e registrar as decisões arquiteturais para explicá-las na vitrine.
+
+## Opções consideradas
+
+1. Restaurante Universitário (D6) — pedido, pagamento e preparo com transação distribuída.
+2. Outros domínios do catálogo da disciplina, sem fronteiras naturais para SAGA.
+
+## Decisão
+
+Adotar o domínio **Restaurante Universitário**, com os contextos Pedido/Cardápio, Pagamento e Preparo e a transação *fazer pedido* como núcleo da SAGA.
+
+## Consequências
+
+- A rubrica de arquitetura distribuída pode ser exercitada com fronteiras reais e compensações.
+- A interface web é secundária; o foco é fronteira, consistência, resiliência, testes e documentação.
+
+## Índice de ADRs
+
+| ADR | Decisão | Situação |
+|---|---|---|
+| [0000](0000-registro-de-decisoes.md) | Domínio RU Digital | Aceita |
+| [0001](0001-estilo-arquitetural.md) | Monólito modular com extração futura | Aceita |
+| [0002](0002-stack.md) | TypeScript, Express, React/Vite, PostgreSQL | Aceita |
+| [0003](0003-fronteiras-e-database-per-service.md) | Fronteiras e banco por contexto | Aceita |
+| [0004](0004-bff.md) | BFF único, rotas `/api/bff` | Aceita |
+| [0005](0005-saga-orquestrada.md) | SAGA orquestrada no Pedido | Aceita |
+| [0006](0006-idempotencia-e-ledger.md) | Idempotência e ledger append-only | Aceita |
+| [0007](0007-turnos-e-reserva.md) | Reserva antes da cobrança | Aceita |
+| [0008](0008-cqrs-e-event-store.md) | Read model com event store em processo | Aceita (temporária) |
+| [0009](0009-sessao-e-hmr.md) | Sessão no sessionStorage e HMR isolado | Aceita |
+
+Decisões ainda em aberto (bloqueiam os briefs BR-01 e BR-03): broker/outbox e política de resiliência/observabilidade.

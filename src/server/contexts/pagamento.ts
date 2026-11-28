@@ -1,11 +1,74 @@
 import { Pool } from 'pg';
-import { CarteiraSnapshot, PerfilUsuario, TipoTransacaoCarteira, TransacaoCarteira } from '../../types/ru';
+import {
+  CarteiraSnapshot,
+  EventoLedger,
+  PerfilUsuario,
+  ResultadoCobranca,
+  TipoEventoLedger,
+  TipoTransacaoCarteira,
+  TransacaoCarteira,
+} from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
 
 // Armazenamento isolado em memória (fallback quando DATABASE_URL_PAGAMENTO não estiver definida)
 const carteirasStore = new Map<string, PerfilUsuario>();
 const transacoesStore = new Map<string, TransacaoCarteira[]>();
+// Controle de idempotência (RF-15) e lançamentos contábeis imutáveis (RF-16).
+const pagamentosStore = new Map<string, RegistroPagamento>();
+const ledgerStore: EventoLedger[] = [];
 let servicoIndisponivel = false;
+
+type EstadoPagamento = 'APROVADO' | 'RECUSADO' | 'ESTORNADO';
+
+interface RegistroPagamento {
+  chave: string;
+  pedidoId: string;
+  tentativaId: string;
+  usuarioId: string;
+  valor: number;
+  estado: EstadoPagamento;
+  saldoApos: number | null;
+  codigoErro: string | null;
+  motivo: string | null;
+  correlationId: string;
+  criadoEm: string;
+}
+
+/** Chave única de idempotência: o mesmo pedido nunca é cobrado duas vezes pela mesma tentativa. */
+const chaveIdempotencia = (pedidoId: string, tentativaId: string) =>
+  `${pedidoId}::${tentativaId}`;
+
+const tipoLedger = (tipo: TipoTransacaoCarteira): TipoEventoLedger =>
+  tipo === 'RECARGA'
+    ? 'CREDITO_RECARREGADO'
+    : tipo === 'DEBITO_PEDIDO'
+      ? 'DEBITO_EFETUADO'
+      : 'ESTORNO_EFETUADO';
+
+const pedidoNaDescricao = (descricao: string) => descricao.match(/RU-\d+/)?.[0];
+
+function resultadoDoRegistro(registro: RegistroPagamento): ResultadoCobranca {
+  if (registro.estado === 'APROVADO') {
+    return { ok: true, saldoApos: registro.saldoApos ?? 0, idempotente: true };
+  }
+  if (registro.estado === 'ESTORNADO') {
+    return {
+      ok: false,
+      codigoErro: 'ESTORNADO',
+      motivo: 'Esta tentativa de cobrança já foi estornada.',
+      idempotente: true,
+    };
+  }
+  return {
+    ok: false,
+    codigoErro:
+      registro.codigoErro === 'SALDO_INSUFICIENTE'
+        ? 'SALDO_INSUFICIENTE'
+        : 'SERVICO_INDISPONIVEL',
+    motivo: registro.motivo ?? 'Cobrança recusada anteriormente.',
+    idempotente: true,
+  };
+}
 
 const seedPerfis: PerfilUsuario[] = [
   {
@@ -99,6 +162,44 @@ for (const tx of seedTransacoes) {
   const arr = transacoesStore.get(tx.usuarioId) || [];
   arr.push(tx);
   transacoesStore.set(tx.usuarioId, arr);
+  ledgerStore.push({
+    id: `led-${tx.id}`,
+    usuarioId: tx.usuarioId,
+    tipo: tipoLedger(tx.tipo),
+    valor: tx.valor,
+    saldoApos: tx.saldoApos,
+    descricao: tx.descricao,
+    correlationId: tx.correlationId,
+    pedidoId: pedidoNaDescricao(tx.descricao),
+    criadoEm: tx.criadoEm,
+  });
+}
+
+interface PagamentoRow {
+  id: string;
+  pedido_id: string;
+  tentativa_id: string;
+  usuario_id: string;
+  valor: number;
+  estado: EstadoPagamento;
+  saldo_apos: number | null;
+  codigo_erro: string | null;
+  motivo: string | null;
+  correlation_id: string;
+  chave_idempotencia: string;
+  criado_em: Date | string;
+}
+
+interface LedgerRow {
+  id: string;
+  usuario_id: string;
+  tipo: TipoEventoLedger;
+  valor: number;
+  saldo_apos: number;
+  descricao: string;
+  correlation_id: string | null;
+  pedido_id: string | null;
+  criado_em: Date | string;
 }
 
 interface CarteiraRow {
@@ -118,6 +219,36 @@ interface TransacaoRow {
   descricao: string;
   correlation_id: string | null;
   criado_em: Date | string;
+}
+
+function mapPagamento(row: PagamentoRow): RegistroPagamento {
+  return {
+    chave: row.chave_idempotencia,
+    pedidoId: row.pedido_id,
+    tentativaId: row.tentativa_id,
+    usuarioId: row.usuario_id,
+    valor: Number(row.valor),
+    estado: row.estado,
+    saldoApos: row.saldo_apos !== null ? Number(row.saldo_apos) : null,
+    codigoErro: row.codigo_erro,
+    motivo: row.motivo,
+    correlationId: row.correlation_id,
+    criadoEm: new Date(row.criado_em).toISOString(),
+  };
+}
+
+function mapEventoLedger(row: LedgerRow): EventoLedger {
+  return {
+    id: row.id,
+    usuarioId: row.usuario_id,
+    tipo: row.tipo,
+    valor: Number(row.valor),
+    saldoApos: Number(row.saldo_apos),
+    descricao: row.descricao,
+    correlationId: row.correlation_id || undefined,
+    pedidoId: row.pedido_id || undefined,
+    criadoEm: new Date(row.criado_em).toISOString(),
+  };
 }
 
 function mapPerfil(row: CarteiraRow): PerfilUsuario {
@@ -178,6 +309,39 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
       );
     `);
 
+    // RF-15: a restrição única garante idempotência mesmo sob requisições concorrentes.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS pagamentos (
+        id TEXT PRIMARY KEY,
+        pedido_id TEXT NOT NULL,
+        tentativa_id TEXT NOT NULL,
+        usuario_id TEXT NOT NULL,
+        valor DOUBLE PRECISION NOT NULL,
+        estado TEXT NOT NULL,
+        saldo_apos DOUBLE PRECISION,
+        codigo_erro TEXT,
+        motivo TEXT,
+        correlation_id TEXT NOT NULL,
+        chave_idempotencia TEXT NOT NULL UNIQUE,
+        criado_em TIMESTAMPTZ NOT NULL
+      );
+    `);
+
+    // RF-16: ledger append-only; o saldo da carteira é o resultado consolidado destes eventos.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS ledger (
+        id TEXT PRIMARY KEY,
+        usuario_id TEXT NOT NULL,
+        tipo TEXT NOT NULL,
+        valor DOUBLE PRECISION NOT NULL,
+        saldo_apos DOUBLE PRECISION NOT NULL,
+        descricao TEXT NOT NULL,
+        correlation_id TEXT,
+        pedido_id TEXT,
+        criado_em TIMESTAMPTZ NOT NULL
+      );
+    `);
+
     await client.query(
       `INSERT INTO pagamento_config (chave, valor)
        VALUES ('servico_indisponivel', FALSE)
@@ -210,6 +374,22 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
             tx.saldoApos,
             tx.descricao,
             tx.correlationId ?? null,
+            tx.criadoEm,
+          ]
+        );
+        await client.query(
+          `INSERT INTO ledger (id, usuario_id, tipo, valor, saldo_apos, descricao, correlation_id, pedido_id, criado_em)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            `led-${tx.id}`,
+            tx.usuarioId,
+            tipoLedger(tx.tipo),
+            tx.valor,
+            tx.saldoApos,
+            tx.descricao,
+            tx.correlationId ?? null,
+            pedidoNaDescricao(tx.descricao) ?? null,
             tx.criadoEm,
           ]
         );
@@ -296,6 +476,26 @@ export const pagamentoContext = {
     };
   },
 
+  /** Ledger somente-leitura: usado pelo extrato e, no D6, pela reconstrução do saldo por replay. */
+  async obterLedger(usuarioId: string): Promise<EventoLedger[]> {
+    const pool = getContextPool('pagamento');
+    if (!pool) {
+      return ledgerStore
+        .filter((evento) => evento.usuarioId === usuarioId)
+        .sort((a, b) => new Date(a.criadoEm).getTime() - new Date(b.criadoEm).getTime())
+        .map((evento) => ({ ...evento }));
+    }
+
+    const res = await pool.query<LedgerRow>(
+      `SELECT id, usuario_id, tipo, valor, saldo_apos, descricao, correlation_id, pedido_id, criado_em
+       FROM ledger
+       WHERE usuario_id = $1
+       ORDER BY criado_em ASC, id ASC`,
+      [usuarioId]
+    );
+    return res.rows.map(mapEventoLedger);
+  },
+
   async criarCarteiraUsuario(input: {
     id: string;
     nome: string;
@@ -380,17 +580,28 @@ export const pagamentoContext = {
       const atualizado: PerfilUsuario = { ...perfil, saldo: novoSaldo };
       carteirasStore.set(usuarioId, atualizado);
 
+      const agora = new Date().toISOString();
+      const txId = `tx-${Date.now().toString(36)}`;
       const lista = transacoesStore.get(usuarioId) || [];
       lista.push({
-        id: `tx-${Date.now().toString(36)}`,
+        id: txId,
         usuarioId,
         tipo: 'RECARGA',
         valor: Number(valor.toFixed(2)),
         saldoApos: novoSaldo,
         descricao: 'Recarga na carteira digital',
-        criadoEm: new Date().toISOString(),
+        criadoEm: agora,
       });
       transacoesStore.set(usuarioId, lista);
+      ledgerStore.push({
+        id: `led-${txId}`,
+        usuarioId,
+        tipo: 'CREDITO_RECARREGADO',
+        valor: Number(valor.toFixed(2)),
+        saldoApos: novoSaldo,
+        descricao: 'Recarga na carteira digital',
+        criadoEm: agora,
+      });
 
       return (await this.obterCarteira(usuarioId))!;
     }
@@ -425,16 +636,17 @@ export const pagamentoContext = {
       }
 
       const novoSaldo = Number(upd.rows[0].saldo);
+      const agora = new Date().toISOString();
+      const txId = `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       await client.query(
         `INSERT INTO transacoes_carteira (id, usuario_id, tipo, valor, saldo_apos, descricao, criado_em)
          VALUES ($1, $2, 'RECARGA', $3, $4, 'Recarga na carteira digital', $5)`,
-        [
-          `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-          usuarioId,
-          valorFixo,
-          novoSaldo,
-          new Date().toISOString(),
-        ]
+        [txId, usuarioId, valorFixo, novoSaldo, agora]
+      );
+      await client.query(
+        `INSERT INTO ledger (id, usuario_id, tipo, valor, saldo_apos, descricao, criado_em)
+         VALUES ($1, $2, 'CREDITO_RECARREGADO', $3, $4, 'Recarga na carteira digital', $5)`,
+        [`led-${txId}`, usuarioId, valorFixo, novoSaldo, agora]
       );
 
       await client.query('COMMIT');
@@ -450,54 +662,87 @@ export const pagamentoContext = {
   async cobrarPedido(input: {
     usuarioId: string;
     codigoPedido: string;
+    paymentAttemptId: string;
     valor: number;
     correlationId: string;
-  }): Promise<
-    | { ok: true; saldoApos: number }
-    | { ok: false; codigoErro: 'SERVICO_INDISPONIVEL' | 'SALDO_INSUFICIENTE'; motivo: string }
-  > {
+  }): Promise<ResultadoCobranca> {
+    const chave = chaveIdempotencia(input.codigoPedido, input.paymentAttemptId);
     const pool = getContextPool('pagamento');
+
     if (!pool) {
+      const anterior = pagamentosStore.get(chave);
+      if (anterior) return resultadoDoRegistro(anterior);
+
+      const registrar = (
+        estado: EstadoPagamento,
+        saldoApos: number | null,
+        codigoErro: string | null,
+        motivo: string | null
+      ) => {
+        pagamentosStore.set(chave, {
+          chave,
+          pedidoId: input.codigoPedido,
+          tentativaId: input.paymentAttemptId,
+          usuarioId: input.usuarioId,
+          valor: input.valor,
+          estado,
+          saldoApos,
+          codigoErro,
+          motivo,
+          correlationId: input.correlationId,
+          criadoEm: new Date().toISOString(),
+        });
+      };
+
       if (servicoIndisponivel) {
-        return {
-          ok: false,
-          codigoErro: 'SERVICO_INDISPONIVEL',
-          motivo: 'Serviço de Pagamento temporariamente indisponível (falha simulada).',
-        };
+        const motivo = 'Serviço de Pagamento temporariamente indisponível (falha simulada).';
+        registrar('RECUSADO', null, 'SERVICO_INDISPONIVEL', motivo);
+        return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
       }
 
       const perfil = carteirasStore.get(input.usuarioId);
       if (!perfil) {
-        return {
-          ok: false,
-          codigoErro: 'SERVICO_INDISPONIVEL',
-          motivo: `Carteira do usuário ${input.usuarioId} não encontrada.`,
-        };
+        const motivo = `Carteira do usuário ${input.usuarioId} não encontrada.`;
+        registrar('RECUSADO', null, 'SERVICO_INDISPONIVEL', motivo);
+        return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
       }
 
       if (perfil.saldo < input.valor) {
-        return {
-          ok: false,
-          codigoErro: 'SALDO_INSUFICIENTE',
-          motivo: `Saldo insuficiente (R$ ${perfil.saldo.toFixed(2).replace('.', ',')} disponível para cobrança de R$ ${input.valor.toFixed(2).replace('.', ',')}).`,
-        };
+        const motivo = `Saldo insuficiente (R$ ${perfil.saldo.toFixed(2).replace('.', ',')} disponível para cobrança de R$ ${input.valor.toFixed(2).replace('.', ',')}).`;
+        registrar('RECUSADO', null, 'SALDO_INSUFICIENTE', motivo);
+        return { ok: false, codigoErro: 'SALDO_INSUFICIENTE', motivo };
       }
 
       const saldoApos = Number((perfil.saldo - input.valor).toFixed(2));
       carteirasStore.set(input.usuarioId, { ...perfil, saldo: saldoApos });
 
+      const agora = new Date().toISOString();
+      const txId = `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const descricao = `Cobrança do pedido ${input.codigoPedido}`;
       const lista = transacoesStore.get(input.usuarioId) || [];
       lista.push({
-        id: `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+        id: txId,
         usuarioId: input.usuarioId,
         tipo: 'DEBITO_PEDIDO',
         valor: input.valor,
         saldoApos,
-        descricao: `Cobrança do pedido ${input.codigoPedido}`,
+        descricao,
         correlationId: input.correlationId,
-        criadoEm: new Date().toISOString(),
+        criadoEm: agora,
       });
       transacoesStore.set(input.usuarioId, lista);
+      ledgerStore.push({
+        id: `led-${txId}`,
+        usuarioId: input.usuarioId,
+        tipo: 'DEBITO_EFETUADO',
+        valor: input.valor,
+        saldoApos,
+        descricao,
+        correlationId: input.correlationId,
+        pedidoId: input.codigoPedido,
+        criadoEm: agora,
+      });
+      registrar('APROVADO', saldoApos, null, null);
 
       return { ok: true, saldoApos };
     }
@@ -505,16 +750,50 @@ export const pagamentoContext = {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+
+      const registroAnterior = await client.query<PagamentoRow>(
+        `SELECT id, pedido_id, tentativa_id, usuario_id, valor, estado, saldo_apos, codigo_erro, motivo, correlation_id, chave_idempotencia, criado_em
+         FROM pagamentos WHERE chave_idempotencia = $1 FOR UPDATE`,
+        [chave]
+      );
+      if (registroAnterior.rows[0]) {
+        await client.query('COMMIT');
+        return resultadoDoRegistro(mapPagamento(registroAnterior.rows[0]));
+      }
+
+      const registrarBanco = (
+        estado: EstadoPagamento,
+        saldoApos: number | null,
+        codigoErro: string | null,
+        motivo: string | null
+      ) =>
+        client.query(
+          `INSERT INTO pagamentos (id, pedido_id, tentativa_id, usuario_id, valor, estado, saldo_apos, codigo_erro, motivo, correlation_id, chave_idempotencia, criado_em)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+          [
+            `pag-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            input.codigoPedido,
+            input.paymentAttemptId,
+            input.usuarioId,
+            Number(input.valor.toFixed(2)),
+            estado,
+            saldoApos,
+            codigoErro,
+            motivo,
+            input.correlationId,
+            chave,
+            new Date().toISOString(),
+          ]
+        );
+
       const cfg = await client.query<{ valor: boolean }>(
         `SELECT valor FROM pagamento_config WHERE chave = 'servico_indisponivel'`
       );
       if (cfg.rows[0]?.valor) {
-        await client.query('ROLLBACK');
-        return {
-          ok: false,
-          codigoErro: 'SERVICO_INDISPONIVEL',
-          motivo: 'Serviço de Pagamento temporariamente indisponível (falha simulada).',
-        };
+        const motivo = 'Serviço de Pagamento temporariamente indisponível (falha simulada).';
+        await registrarBanco('RECUSADO', null, 'SERVICO_INDISPONIVEL', motivo);
+        await client.query('COMMIT');
+        return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
       }
 
       const valorFixo = Number(input.valor.toFixed(2));
@@ -531,41 +810,50 @@ export const pagamentoContext = {
           `SELECT saldo FROM carteiras WHERE id = $1`,
           [input.usuarioId]
         );
-        await client.query('ROLLBACK');
         if (!existe.rows[0]) {
-          return {
-            ok: false,
-            codigoErro: 'SERVICO_INDISPONIVEL',
-            motivo: `Carteira do usuário ${input.usuarioId} não encontrada.`,
-          };
+          const motivo = `Carteira do usuário ${input.usuarioId} não encontrada.`;
+          await registrarBanco('RECUSADO', null, 'SERVICO_INDISPONIVEL', motivo);
+          await client.query('COMMIT');
+          return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
         }
         const saldoAtual = Number(existe.rows[0].saldo);
-        return {
-          ok: false,
-          codigoErro: 'SALDO_INSUFICIENTE',
-          motivo: `Saldo insuficiente (R$ ${saldoAtual.toFixed(2).replace('.', ',')} disponível para cobrança de R$ ${valorFixo.toFixed(2).replace('.', ',')}).`,
-        };
+        const motivo = `Saldo insuficiente (R$ ${saldoAtual.toFixed(2).replace('.', ',')} disponível para cobrança de R$ ${valorFixo.toFixed(2).replace('.', ',')}).`;
+        await registrarBanco('RECUSADO', null, 'SALDO_INSUFICIENTE', motivo);
+        await client.query('COMMIT');
+        return { ok: false, codigoErro: 'SALDO_INSUFICIENTE', motivo };
       }
 
       const saldoApos = Number(deb.rows[0].saldo);
+      const agora = new Date().toISOString();
+      const txId = `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const descricao = `Cobrança do pedido ${input.codigoPedido}`;
       await client.query(
         `INSERT INTO transacoes_carteira (id, usuario_id, tipo, valor, saldo_apos, descricao, correlation_id, criado_em)
          VALUES ($1, $2, 'DEBITO_PEDIDO', $3, $4, $5, $6, $7)`,
-        [
-          `tx-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-          input.usuarioId,
-          valorFixo,
-          saldoApos,
-          `Cobrança do pedido ${input.codigoPedido}`,
-          input.correlationId,
-          new Date().toISOString(),
-        ]
+        [txId, input.usuarioId, valorFixo, saldoApos, descricao, input.correlationId, agora]
       );
+      await client.query(
+        `INSERT INTO ledger (id, usuario_id, tipo, valor, saldo_apos, descricao, correlation_id, pedido_id, criado_em)
+         VALUES ($1, $2, 'DEBITO_EFETUADO', $3, $4, $5, $6, $7, $8)`,
+        [`led-${txId}`, input.usuarioId, valorFixo, saldoApos, descricao, input.correlationId, input.codigoPedido, agora]
+      );
+      await registrarBanco('APROVADO', saldoApos, null, null);
 
       await client.query('COMMIT');
       return { ok: true, saldoApos };
     } catch (err) {
       await client.query('ROLLBACK');
+      // Concorrência: outra requisição gravou a mesma chave primeiro; devolve o resultado dela.
+      if ((err as { code?: string }).code === '23505') {
+        const registroConcorrente = await pool.query<PagamentoRow>(
+          `SELECT id, pedido_id, tentativa_id, usuario_id, valor, estado, saldo_apos, codigo_erro, motivo, correlation_id, chave_idempotencia, criado_em
+           FROM pagamentos WHERE chave_idempotencia = $1`,
+          [chave]
+        );
+        if (registroConcorrente.rows[0]) {
+          return resultadoDoRegistro(mapPagamento(registroConcorrente.rows[0]));
+        }
+      }
       throw err;
     } finally {
       client.release();
@@ -575,12 +863,19 @@ export const pagamentoContext = {
   async estornarCobranca(input: {
     usuarioId: string;
     codigoPedido: string;
+    paymentAttemptId: string;
     valor: number;
     correlationId: string;
     motivo: string;
   }): Promise<number> {
+    const chave = chaveIdempotencia(input.codigoPedido, input.paymentAttemptId);
     const pool = getContextPool('pagamento');
+
     if (!pool) {
+      const registro = pagamentosStore.get(chave);
+      // Compensação repetida não credita duas vezes.
+      if (registro?.estado === 'ESTORNADO') return registro.saldoApos ?? 0;
+
       const perfil = carteirasStore.get(input.usuarioId);
       if (!perfil) {
         throw new Error(`Carteira ${input.usuarioId} não encontrada para estorno.`);
@@ -588,18 +883,45 @@ export const pagamentoContext = {
       const saldoApos = Number((perfil.saldo + input.valor).toFixed(2));
       carteirasStore.set(input.usuarioId, { ...perfil, saldo: saldoApos });
 
+      const agora = new Date().toISOString();
+      const txId = `tx-est-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const descricao = `Estorno automático do pedido ${input.codigoPedido} (${input.motivo})`;
       const lista = transacoesStore.get(input.usuarioId) || [];
       lista.push({
-        id: `tx-est-${Date.now().toString(36)}`,
+        id: txId,
         usuarioId: input.usuarioId,
         tipo: 'ESTORNO_COMPENSACAO',
         valor: input.valor,
         saldoApos,
-        descricao: `Estorno automático do pedido ${input.codigoPedido} (${input.motivo})`,
+        descricao,
         correlationId: input.correlationId,
-        criadoEm: new Date().toISOString(),
+        criadoEm: agora,
       });
       transacoesStore.set(input.usuarioId, lista);
+      ledgerStore.push({
+        id: `led-${txId}`,
+        usuarioId: input.usuarioId,
+        tipo: 'ESTORNO_EFETUADO',
+        valor: input.valor,
+        saldoApos,
+        descricao,
+        correlationId: input.correlationId,
+        pedidoId: input.codigoPedido,
+        criadoEm: agora,
+      });
+      pagamentosStore.set(chave, {
+        chave,
+        pedidoId: input.codigoPedido,
+        tentativaId: input.paymentAttemptId,
+        usuarioId: input.usuarioId,
+        valor: input.valor,
+        estado: 'ESTORNADO',
+        saldoApos,
+        codigoErro: null,
+        motivo: input.motivo,
+        correlationId: input.correlationId,
+        criadoEm: agora,
+      });
 
       return saldoApos;
     }
@@ -607,6 +929,16 @@ export const pagamentoContext = {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const registroRes = await client.query<PagamentoRow>(
+        `SELECT id, pedido_id, tentativa_id, usuario_id, valor, estado, saldo_apos, codigo_erro, motivo, correlation_id, chave_idempotencia, criado_em
+         FROM pagamentos WHERE chave_idempotencia = $1 FOR UPDATE`,
+        [chave]
+      );
+      if (registroRes.rows[0]?.estado === 'ESTORNADO') {
+        await client.query('COMMIT');
+        return Number(registroRes.rows[0].saldo_apos ?? 0);
+      }
+
       const valorFixo = Number(input.valor.toFixed(2));
       const upd = await client.query<{ saldo: number }>(
         `UPDATE carteiras
@@ -620,19 +952,44 @@ export const pagamentoContext = {
       }
 
       const saldoApos = Number(upd.rows[0].saldo);
+      const agora = new Date().toISOString();
+      const txId = `tx-est-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const descricao = `Estorno automático do pedido ${input.codigoPedido} (${input.motivo})`;
       await client.query(
         `INSERT INTO transacoes_carteira (id, usuario_id, tipo, valor, saldo_apos, descricao, correlation_id, criado_em)
          VALUES ($1, $2, 'ESTORNO_COMPENSACAO', $3, $4, $5, $6, $7)`,
-        [
-          `tx-est-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
-          input.usuarioId,
-          valorFixo,
-          saldoApos,
-          `Estorno automático do pedido ${input.codigoPedido} (${input.motivo})`,
-          input.correlationId,
-          new Date().toISOString(),
-        ]
+        [txId, input.usuarioId, valorFixo, saldoApos, descricao, input.correlationId, agora]
       );
+      await client.query(
+        `INSERT INTO ledger (id, usuario_id, tipo, valor, saldo_apos, descricao, correlation_id, pedido_id, criado_em)
+         VALUES ($1, $2, 'ESTORNO_EFETUADO', $3, $4, $5, $6, $7, $8)`,
+        [`led-${txId}`, input.usuarioId, valorFixo, saldoApos, descricao, input.correlationId, input.codigoPedido, agora]
+      );
+
+      if (registroRes.rows[0]) {
+        await client.query(
+          `UPDATE pagamentos SET estado = 'ESTORNADO', saldo_apos = $2 WHERE chave_idempotencia = $1`,
+          [chave, saldoApos]
+        );
+      } else {
+        await client.query(
+          `INSERT INTO pagamentos (id, pedido_id, tentativa_id, usuario_id, valor, estado, saldo_apos, codigo_erro, motivo, correlation_id, chave_idempotencia, criado_em)
+           VALUES ($1, $2, $3, $4, $5, 'ESTORNADO', $6, NULL, $7, $8, $9, $10)`,
+          [
+            `pag-est-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+            input.codigoPedido,
+            input.paymentAttemptId,
+            input.usuarioId,
+            valorFixo,
+            saldoApos,
+            input.motivo,
+            input.correlationId,
+            chave,
+            agora,
+          ]
+        );
+      }
+
       await client.query('COMMIT');
       return saldoApos;
     } catch (err) {
