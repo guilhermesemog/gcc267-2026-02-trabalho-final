@@ -93,7 +93,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | 5 | ✅ BR-05 integrado: `saga_pedido`, retomada e seis cenários forçados | `docs/briefs/BR-05-saga-recuperacao-falhas.md` | D5 concluído |
 | 6 | ✅ BR-06 integrado: contratos OpenAPI e implantação por perfis | `docs/briefs/BR-06-contratos-perfis-servico.md` | D3 concluído |
 | 7 | ✅ BR-07 integrado: Event Sourcing da carteira com snapshot e replay | `docs/briefs/BR-07-event-sourcing-carteira.md` | D6 concluído |
-| 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | a criar (novo brief) | D8 completo — próxima tarefa |
+| 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | `docs/briefs/BR-08-cicd-cobertura.md` | D8 completo — próxima tarefa; ADR-016 aprovado |
 | 9 | Notificação simulada (bônus) e meios externos/falha injetável rica | a criar (novo brief) | RF-23 e RF-11..14 |
 
 `docs/briefs/BR-04-evidencias-arquitetura.md` está implementado e aguardando revisão/integração.
@@ -102,7 +102,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 - **Permissão:** a conta `joaopbrites` tem apenas leitura no upstream; o PR saiu de um fork.
 - **Licença MIT:** escolhida para atender D1 — confirmar com a equipe.
-- **Decisões:** ADR-010 a 015 aprovadas. O item 8 (D8) exige decisão sobre ferramentas de CI (Sonar/gitleaks/cobertura) e deploy reproduzível; item 9 exige decisão sobre providers simulados.
+- **Decisões:** ADR-010 a 016 aprovadas (a 016 define Sonar por secret, cobertura com `@vitest/coverage-v8`, gitleaks e README reproduzível). Item 9 exige decisão sobre providers simulados.
 - **Persona:** `docs/agentes/persona-arquiteto.md` descreve outro domínio (TastyIgniter/Laravel) e um arquivo de requisitos inexistente; a fonte de verdade adotada foi a especificação RU Digital.
 - **Ambiente:** app em `http://localhost:3000` (memória) e três PostgreSQL no Docker (5433/5434/5435); validações com Compose usaram override temporário, sem tocar nos containers pré-existentes.
 - **Mensageria:** ordem de consumo entre eventos de contextos diferentes pode divergir de `occurredAt`; o replay é determinístico.
@@ -114,4 +114,4 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 ## 6. Próximo passo recomendado
 
-Preparar o D8 (SonarCloud, gitleaks, cobertura e deploy reproduzível), apresentando antes as decisões de ferramentas/contas. A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
+Executar BR-08 (D8 — cobertura, gitleaks, Sonar por secret e README reproduzível), com ADR-016 aprovado e brief pronto. A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
