@@ -1,3 +1,49 @@
+x-web-base: &web-base
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  depends_on:
+    postgres-pedido:
+      condition: service_healthy
+    postgres-pagamento:
+      condition: service_healthy
+    postgres-preparo:
+      condition: service_healthy
+    rabbitmq:
+      condition: service_healthy
+    jaeger:
+      condition: service_started
+  environment: &web-environment
+    NODE_ENV: ${NODE_ENV:-production}
+    PORT: 3000
+    # ADR-014: cada contêiner monta somente as rotas do seu perfil.
+    SERVICE_ROLE: ${SERVICE_ROLE:-nucleo}
+    DATABASE_URL_PEDIDO: ${DATABASE_URL_PEDIDO:-postgresql://${PEDIDO_DB_USER:-ru_pedido}:${PEDIDO_DB_PASSWORD:-ru_pedido_dev}@postgres-pedido:5432/${PEDIDO_DB_NAME:-pedido_db}}
+    DATABASE_URL_PAGAMENTO: ${DATABASE_URL_PAGAMENTO:-postgresql://${PAGAMENTO_DB_USER:-ru_pagamento}:${PAGAMENTO_DB_PASSWORD:-ru_pagamento_dev}@postgres-pagamento:5432/${PAGAMENTO_DB_NAME:-pagamento_db}}
+    DATABASE_URL_PREPARO: ${DATABASE_URL_PREPARO:-postgresql://${PREPARO_DB_USER:-ru_preparo}:${PREPARO_DB_PASSWORD:-ru_preparo_dev}@postgres-preparo:5432/${PREPARO_DB_NAME:-preparo_db}}
+    RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672}
+    COZINHA_PASSCODE: ${COZINHA_PASSCODE:-}
+    GESTOR_PASSCODE: ${GESTOR_PASSCODE:-}
+    # Mesma chave nos três perfis: um token emitido no núcleo é valido nos demais.
+    SESSION_SECRET: ${SESSION_SECRET:-ru-digital-dev-secret}
+    TRACING_ENABLED: ${TRACING_ENABLED:-true}
+    OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+  healthcheck:
+    test:
+      [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:3000/api/health').then((r) => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1));",
+      ]
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 10s
+  networks:
+    - ru-network
+
 services:
   postgres-pedido:
     image: postgres:16-alpine
@@ -94,51 +140,33 @@ services:
     networks:
       - ru-network
 
-  web:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: ru-digital-web
-    restart: unless-stopped
-    depends_on:
-      postgres-pedido:
-        condition: service_healthy
-      postgres-pagamento:
-        condition: service_healthy
-      postgres-preparo:
-        condition: service_healthy
-      rabbitmq:
-        condition: service_healthy
-      jaeger:
-        condition: service_started
+  # ADR-014: três serviços web independentes, cada um com seu perfil e portas próprias.
+  web-nucleo:
+    <<: *web-base
+    container_name: ru-digital-web-nucleo
     ports:
       - "${PORT:-3000}:3000"
     environment:
-      NODE_ENV: ${NODE_ENV:-production}
-      PORT: 3000
-      DATABASE_URL_PEDIDO: ${DATABASE_URL_PEDIDO:-postgresql://${PEDIDO_DB_USER:-ru_pedido}:${PEDIDO_DB_PASSWORD:-ru_pedido_dev}@postgres-pedido:5432/${PEDIDO_DB_NAME:-pedido_db}}
-      DATABASE_URL_PAGAMENTO: ${DATABASE_URL_PAGAMENTO:-postgresql://${PAGAMENTO_DB_USER:-ru_pagamento}:${PAGAMENTO_DB_PASSWORD:-ru_pagamento_dev}@postgres-pagamento:5432/${PAGAMENTO_DB_NAME:-pagamento_db}}
-      DATABASE_URL_PREPARO: ${DATABASE_URL_PREPARO:-postgresql://${PREPARO_DB_USER:-ru_preparo}:${PREPARO_DB_PASSWORD:-ru_preparo_dev}@postgres-preparo:5432/${PREPARO_DB_NAME:-preparo_db}}
-      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672}
-      COZINHA_PASSCODE: ${COZINHA_PASSCODE:-}
-      GESTOR_PASSCODE: ${GESTOR_PASSCODE:-}
-      SESSION_SECRET: ${SESSION_SECRET:-}
-      TRACING_ENABLED: ${TRACING_ENABLED:-true}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "node",
-          "-e",
-          "fetch('http://127.0.0.1:3000/api/health').then((r) => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1));",
-        ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    networks:
-      - ru-network
+      <<: *web-environment
+      SERVICE_ROLE: nucleo
+
+  web-pagamento:
+    <<: *web-base
+    container_name: ru-digital-web-pagamento
+    ports:
+      - "${PORT_PAGAMENTO:-3001}:3000"
+    environment:
+      <<: *web-environment
+      SERVICE_ROLE: pagamento
+
+  web-preparo:
+    <<: *web-base
+    container_name: ru-digital-web-preparo
+    ports:
+      - "${PORT_PREPARO:-3002}:3000"
+    environment:
+      <<: *web-environment
+      SERVICE_ROLE: preparo
 
 volumes:
   pgdata_pedido:

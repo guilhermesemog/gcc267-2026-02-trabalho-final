@@ -43,3 +43,11 @@ Adotar a opção 1 com contratos da opção 3:
 - `server.ts` precisa ser reorganizado em fábricas de rotas por perfil; os testes atuais
   continuam rodando no perfil padrão `nucleo`.
 - Nenhuma dependência nova: contratos em JSON e validação por `fetch` mantêm a esteira leve.
+
+## Registro de implementação (BR-06)
+
+- `SERVICE_ROLE` é lido em `src/server/http/app.ts` (`nucleo` por padrão); um valor inválido aborta a subida. Os entry points `services/{nucleo,pagamento,preparo}.ts` permitem escolher o perfil explicitamente no desenvolvimento local.
+- As rotas foram extraídas para fábricas em `src/server/routes/` sem alterar regras de negócio. Por compatibilidade com as suítes atuais, `nucleo` é um superconjunto (monólito: auth, pedido, pagamento, preparo, BFF e SAGA); os perfis `pagamento` e `preparo` montam apenas seu contexto. Health checks comuns a todos e `404` JSON para `/api/*` de outros contextos (antes do catch-all do SPA).
+- `contracts/{nucleo,pagamento,preparo,bff}.json` descrevem os endpoints já implementados. `src/server/__tests__/contratos-perfis.test.ts` carrega cada arquivo com `JSON.parse`, sobe os três perfis em portas efêmeras, obtém tokens no núcleo e usa `fetch` para comparar status/campos das respostas com o schema da operação; também verifica que rotas de outros contextos respondem `404`.
+- O Compose declara `web-nucleo`, `web-pagamento` e `web-preparo`. Como a autenticação permanece no núcleo, os três perfis compartilham `SESSION_SECRET` e o PostgreSQL do Pedido para validar o mesmo token. Em produção, o segredo deve ser configurado explicitamente.
+- **Limitação reafirmada:** contextos carregados em todos os processos e comunicação em processo; "implantável sozinho" = contêiner independente com rotas/configuração próprias, não isolamento total de dados/processo. Extração HTTP (opção 2) continua como trabalho futuro.
