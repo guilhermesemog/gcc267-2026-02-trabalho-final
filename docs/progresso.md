@@ -93,7 +93,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | 4 | ✅ BR-02 integrado: cardápio por data/refeição e preço por categoria | `docs/briefs/BR-02-cardapio-data-categoria.md` | RF-01 a RF-05 concluídos na API |
 | 5 | ✅ BR-05 integrado: `saga_pedido`, retomada e seis cenários forçados | `docs/briefs/BR-05-saga-recuperacao-falhas.md` | D5 concluído |
 | 6 | ✅ BR-06 integrado: contratos OpenAPI e implantação por perfis | `docs/briefs/BR-06-contratos-perfis-servico.md` | D3 concluído |
-| 7 | Event Sourcing do saldo da carteira com snapshot | a criar (novo brief) | D6 completo — próxima tarefa |
+| 7 | Event Sourcing do saldo da carteira com snapshot | `docs/briefs/BR-07-event-sourcing-carteira.md` | D6 completo — próxima tarefa; ADR-015 aprovado |
 | 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | a criar (novo brief) | D8 completo |
 | 9 | Notificação simulada (bônus) e meios externos/falha injetável rica | a criar (novo brief) | RF-23 e RF-11..14 |
 
@@ -103,7 +103,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 - **Permissão:** a conta `joaopbrites` tem apenas leitura no upstream; o PR saiu de um fork.
 - **Licença MIT:** escolhida para atender D1 — confirmar com a equipe.
-- **Decisões:** ADR-010 a 014 aprovadas. O item 7 (D6) exige decisão sobre o escopo do Event Sourcing da carteira (eventos, snapshot e convivência com o ledger existente).
+- **Decisões:** ADR-010 a 015 aprovadas (a 015 define ledger como event store e snapshot a cada 10 eventos para o D6). Itens 8 e 9 ainda exigem novos briefs e decisões específicas.
 - **Persona:** `docs/agentes/persona-arquiteto.md` descreve outro domínio (TastyIgniter/Laravel) e um arquivo de requisitos inexistente; a fonte de verdade adotada foi a especificação RU Digital.
 - **Ambiente:** app em `http://localhost:3000` (memória) e três PostgreSQL no Docker (5433/5434/5435); validações com Compose usaram override temporário, sem tocar nos containers pré-existentes.
 - **Mensageria:** ordem de consumo entre eventos de contextos diferentes pode divergir de `occurredAt`; o replay é determinístico.
@@ -114,4 +114,4 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 ## 6. Próximo passo recomendado
 
-Preparar o D6 (Event Sourcing do saldo da carteira com snapshot), apresentando antes as decisões de escopo para aprovação. A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
+Executar BR-07 (D6 — Event Sourcing da carteira com snapshot a cada 10 eventos), com ADR-015 aprovado e brief pronto; depois seguir para D8 (CI/Sonar/gitleaks/cobertura). A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
