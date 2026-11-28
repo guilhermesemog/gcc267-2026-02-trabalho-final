@@ -2,6 +2,14 @@
 
 Este documento consolida **o que já foi entregue**, **as evidências** e **o que falta**, seguindo a especificação `docs/agentes/Especificação de Requisitos — RU Digital.md` e as decisões em `docs/adr/`. O método usado (TDD e construção incremental) está registrado em [`docs/abordagem-tdd.md`](abordagem-tdd.md).
 
+## 0. Replanejamento para o escopo reduzido (28/11/2026)
+
+- **Nova fonte de verdade:** `docs/escopo-reduzido-oficial.md` (commit `459550f`). A especificação ampliada deixa de valer como escopo; o código já entregue permanece, mas não deve ser estendido para fora do checklist.
+- **Lacunas do checklist (Seção 8 da nova spec):** (1) Pagamento e Preparo ainda não são serviços extraídos — os perfis `SERVICE_ROLE` carregam todos os contextos (ADR-014); (2) circuit breaker/retry/timeout são internos, sem biblioteca; (3) contratos mínimos (`POST /pedidos` → 202, `/bff/meus-pedidos`, `/cozinha/fila`, `/admin/gateway/falha`, cabeçalho `comensalId`); (4) roteiro de vídeo alinhado à Seção 9.
+- **Decisões aprovadas:** ADR-017 (aliases, sem quebrar rotas legadas), ADR-018 (extração HTTP com `PAGAMENTO_URL`/`PREPARO_URL` e fallback local), ADR-019 (`opossum` no BFF e no Núcleo→Pagamento).
+- **Fila ativa (serial, por conflito de arquivos):** BR-09 (docs) → BR-10 (contratos) → BR-11 (extrair Pagamento) → BR-12 (extrair Preparo) → BR-13 (`opossum` no BFF) → BR-14 (vídeo/README).
+- As seções seguintes registram o estado da implementação anterior; os briefs BR-09 a BR-14 são agora a fila de trabalho.
+
 ## 1. Estado da entrega
 
 | Item | Situação |

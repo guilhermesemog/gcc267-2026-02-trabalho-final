@@ -41,5 +41,10 @@ Adotar o domínio **Restaurante Universitário**, com os contextos Pedido/Cardá
 | [0014](0014-perfis-servico-e-contratos-json.md) | Implantação por perfis e contratos OpenAPI em JSON | Aceita |
 | [0015](0015-event-sourcing-carteira.md) | Event Sourcing da carteira com snapshot a cada 10 eventos | Aceita |
 | [0016](0016-qualidade-ci-e-deploy.md) | Qualidade, segredos e deploy reproduzível | Aceita |
+| [0017](0017-contratos-minimos-e-aliases.md) | Contratos mínimos da spec reduzida via aliases | Aceita |
+| [0018](0018-extracao-servicos-http.md) | Extração de Pagamento e Preparo com chamadas HTTP | Aceita |
+| [0019](0019-biblioteca-resiliencia.md) | Biblioteca de resiliência (opossum) | Aceita |
+
+**Fonte de verdade atual:** `docs/escopo-reduzido-oficial.md`. Os ADRs 0000-0016 documentam a implementação anterior, que permanece; os ADRs 0017-0019 registram as decisões do escopo reduzido.
 
 Worktrees e branches são provisionados conforme o brief primário [BR-00](../briefs/BR-00-orquestracao-worktrees.md).
