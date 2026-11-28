@@ -58,10 +58,12 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
 docker compose up
 ```
 
-Todos os serviços já possuem valores padrão configurados no `docker-compose.yml` para subir o servidor web e os três bancos PostgreSQL sem configuração manual prévia:
+Todos os serviços já possuem valores padrão configurados no `docker-compose.yml` para subir os três serviços web (um por perfil) e os três bancos PostgreSQL sem configuração manual prévia:
 
-- **Aplicação Web (`web`)**: `http://localhost:3000`
-- **Healthcheck da API**: `http://localhost:3000/api/health`
+- **Núcleo (`web-nucleo`, perfil `nucleo`)**: `http://localhost:3000` — cardápio/pedidos, BFF e SAGA
+- **Pagamento (`web-pagamento`, perfil `pagamento`)**: `http://localhost:3001` — carteira, recarga e simulação de falha
+- **Preparo (`web-preparo`, perfil `preparo`)**: `http://localhost:3002` — turnos, fila e retirada
+- **Healthcheck da API**: `/api/health`, `/health/live` e `/health/ready` em cada um dos três serviços
 - **PostgreSQL `pedido`** (`pedido_db`, usuário `ru_pedido`): porta `5433`
 - **PostgreSQL `pagamento`** (`pagamento_db`, usuário `ru_pagamento`): porta `5434`
 - **PostgreSQL `preparo`** (`preparo_db`, usuário `ru_preparo`): porta `5435`
@@ -81,9 +83,17 @@ npm run dev
 
 Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor inicia em modo em memória; caso queira conectar a instâncias PostgreSQL locais, copie `.env.example` para `.env` e preencha as credenciais/URLs desejadas.
 
+### Perfis de serviço e contratos (D3 / BR-06 / ADR-014)
+
+- `SERVICE_ROLE` seleciona o perfil do processo: `nucleo` (padrão em desenvolvimento), `pagamento` ou `preparo`. Valores desconhecidos impedem a subida. Por compatibilidade com as suítes atuais, `nucleo` é o **monólito completo** (todas as rotas, incluindo BFF e SAGA) e serve a interface web; os perfis `pagamento` e `preparo` expõem **somente as rotas do seu contexto** e os health checks. Rotas `/api/*` de outros contextos retornam `404` JSON, inclusive em produção.
+- Para desenvolvimento local há entry points explícitos: `npx tsx services/nucleo.ts`, `npx tsx services/pagamento.ts` e `npx tsx services/preparo.ts` (use `PORT=3001`/`PORT=3002` para os dois últimos). No Compose, o perfil é escolhido por `SERVICE_ROLE` em cada serviço web.
+- Contratos OpenAPI 3 em JSON: [`contracts/nucleo.json`](contracts/nucleo.json), [`contracts/pagamento.json`](contracts/pagamento.json), [`contracts/preparo.json`](contracts/preparo.json) e [`contracts/bff.json`](contracts/bff.json). São lidos com `JSON.parse` (nenhuma dependência nova) e validados por `src/server/__tests__/contratos-perfis.test.ts`, que sobe os três perfis em portas efêmeras e compara status/campos das respostas reais obtidas com `fetch` contra o contrato.
+- A autenticação é servida pelo núcleo; os demais perfis validam o mesmo token. Por isso os três contêineres devem compartilhar `SESSION_SECRET` e o PostgreSQL do contexto `pedido` (o Compose já define um valor de desenvolvimento). Em produção, configure um segredo forte.
+- **Limitação (ADR-014):** os contextos permanecem carregados em todos os processos e a comunicação entre eles continua **em processo**. "Implantável sozinho" significa container independente, com rotas e configuração próprias — **não** isolamento total de dados ou extração HTTP dos contextos. A extração HTTP exigiria cliente, serialização e revisão das compensações da SAGA.
+
 ### Variáveis de ambiente e acesso inicial
 
-- `PORT` (padrão `3000`) e `NODE_ENV` (padrão `development` localmente / `production` no Docker).
+- `PORT` (padrão `3000`), `PORT_PAGAMENTO` (padrão `3001`) e `PORT_PREPARO` (padrão `3002`), `SERVICE_ROLE` (padrão `nucleo`) e `NODE_ENV` (padrão `development` localmente / `production` no Docker).
 - `COZINHA_PASSCODE` e `GESTOR_PASSCODE` (opcionais): quando vazias, as contas operacionais (`cozinha@ru.ufla.br` e `gestor@ru.ufla.br`) permitem definir a senha diretamente na tela de login via **Primeiro acesso**; quando preenchidas, passam a exigir a senha configurada no ambiente.
 - `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO`, `DATABASE_URL_PREPARO` (ou variáveis individuais `*_DB_HOST`, `*_DB_PORT`, `*_DB_NAME`, `*_DB_USER`, `*_DB_PASSWORD`).
 - `SESSION_SECRET` (opcional): chave para assinatura dos tokens de sessão; se omitida, é gerada automaticamente em memória na inicialização.
@@ -97,7 +107,7 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 - `npm run lint` — executa verificação de tipos TypeScript (`tsc --noEmit`).
 - `npm run build` — gera o build de produção do frontend em `dist/`.
 - `npm start` — inicia o servidor em modo produção servindo `dist/`.
-- `npm test` — suíte de testes (caracterização + idempotência/ledger + reservas + mensageria/outbox com broker simulado; os testes de PostgreSQL ficam ignorados sem as variáveis de banco).
+- `npm test` — suíte de testes (caracterização + contratos/perfis com `fetch` + idempotência/ledger + reservas + mensageria/outbox com broker simulado; os testes de PostgreSQL ficam ignorados sem as variáveis de banco).
 - `npm run test:pg` — testes de integração contra os PostgreSQL do Compose (executados em série para evitar corrida de DDL). Requer `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO` e `DATABASE_URL_PREPARO`.
 - `npm run test:e2e` — testes ponta a ponta no navegador (Playwright). Sobem automaticamente uma instância própria em `http://127.0.0.1:3100`, sem interferir na instância de desenvolvimento da porta 3000.
 
@@ -148,14 +158,17 @@ Endpoints adicionais:
 
 ## Estrutura do projeto
 
-- `server.ts` — entrada da API REST, autenticação, autorização por perfil e servidor web.
+- `server.ts` — entry point padrão da API REST (usa `SERVICE_ROLE`, padrão `nucleo`). Fábrica do app e bootstrap em `src/server/http/app.ts`.
+- `services/` — entry points explícitos por perfil (`nucleo.ts`, `pagamento.ts`, `preparo.ts`).
+- `src/server/routes/` e `src/server/http/` — fábricas de rotas por contexto e middlewares/validação compartilhados.
+- `contracts/` — contratos OpenAPI 3 em JSON, um por serviço (inclui BFF).
 - `src/server/contexts/` — contextos delimitados `pedido`, `pagamento` e `preparo`.
 - `src/server/saga/fazerPedidoSaga.ts` — orquestrador SAGA com compensação.
 - `src/server/auth/authContext.ts` — gestão de contas, hashes `scrypt` e sessões `HMAC-SHA256`.
 - `src/server/db/` — padrões de ambiente, pools isolados do PostgreSQL, resiliência (`resiliencia.ts`) e observabilidade (`observabilidade.ts`).
 - `src/server/readmodel/bff.ts` — consultas agregadas com degradação controlada (D7).
 - `src/components/` — interfaces separadas por perfil (`LoginView`, `CardapioPedidoView`, `CarteiraView`, `PreparoView`, `PedidoCozinhaDetalhesView`, `GestaoSagaView`, `SagaTracePanel`, `FeedbackBanner`).
-- `docker-compose.yml` e `Dockerfile` — orquestração dos 3 bancos PostgreSQL, RabbitMQ, Jaeger e do servidor web.
+- `docker-compose.yml` e `Dockerfile` — orquestração dos 3 bancos PostgreSQL, RabbitMQ, Jaeger e dos três serviços web por perfil.
 
 ## Documentação
 
