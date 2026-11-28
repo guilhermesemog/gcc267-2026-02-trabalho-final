@@ -38,7 +38,8 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
   - Quando executado localmente sem variáveis de banco de dados, opera com armazenamento isolado em memória RAM por contexto.
 - **Turnos e reserva de porções (RF-17/RF-18)**: capacidade por turno, reserva idempotente por pedido, expiração de 10 min para reservas não pagas e liberação automática nas compensações. A SAGA reserva a porção **antes** de cobrar; sem vagas, a comanda vai para `FALHOU` e nada é debitado.
 - **Idempotência e ledger (RF-15/RF-16)**: cobrança e estorno registrados por `orderId + paymentAttemptId`, com chave única no banco; ledger append-only de créditos, débitos e estornos.
-- **Read model CQRS (RF-21/RF-22)**: projeção desnormalizada `readmodel.pedidos` em uma consulta só (pedido + pagamento + preparo), alimentada por eventos com envelope padrão e reconstruível por replay. Atualmente o barramento é em processo; a troca por broker/outbox está prevista para o D4.
+- **Read model CQRS (RF-21/RF-22)**: projeção desnormalizada `readmodel.pedidos` em uma consulta só (pedido + pagamento + preparo), reconstruível por replay a partir de `readmodel.eventos`.
+- **Mensageria D4 (ADR-010)**: RabbitMQ com exchange `topic` (`ru.eventos`), fila própria (`ru.readmodel`) e DLQ (`ru.readmodel.dlq`) declaradas em código; eventos gravados em `outbox` na mesma transação do agregado, relay com retry e consumidor idempotente por `processed_messages(fila, event_id)` (entrega *at-least-once*, efeito único). Sem `RABBITMQ_URL`, o sistema usa `InMemoryBus` — `npm test` e E2E não exigem broker.
 
 ## Contextos, serviços e bancos
 
@@ -63,6 +64,7 @@ Todos os serviços já possuem valores padrão configurados no `docker-compose.y
 - **PostgreSQL `pedido`** (`pedido_db`, usuário `ru_pedido`): porta `5433`
 - **PostgreSQL `pagamento`** (`pagamento_db`, usuário `ru_pagamento`): porta `5434`
 - **PostgreSQL `preparo`** (`preparo_db`, usuário `ru_preparo`): porta `5435`
+- **RabbitMQ** (`guest`/`guest`): AMQP na porta `5672` e painel de gestão em `http://localhost:15672`
 
 Na primeira execução, o servidor cria automaticamente os schemas/tabelas e insere o cardápio, contas iniciais, carteiras, pedidos e execuções SAGA de exemplo.
 
@@ -83,6 +85,7 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 - `COZINHA_PASSCODE` e `GESTOR_PASSCODE` (opcionais): quando vazias, as contas operacionais (`cozinha@ru.ufla.br` e `gestor@ru.ufla.br`) permitem definir a senha diretamente na tela de login via **Primeiro acesso**; quando preenchidas, passam a exigir a senha configurada no ambiente.
 - `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO`, `DATABASE_URL_PREPARO` (ou variáveis individuais `*_DB_HOST`, `*_DB_PORT`, `*_DB_NAME`, `*_DB_USER`, `*_DB_PASSWORD`).
 - `SESSION_SECRET` (opcional): chave para assinatura dos tokens de sessão; se omitida, é gerada automaticamente em memória na inicialização.
+- `RABBITMQ_URL` (opcional): URL AMQP do broker (ex.: `amqp://guest:guest@rabbitmq:5672`). Definida pelo Compose; vazia/local sem configurar, o barramento é em processo (`InMemoryBus`).
 
 ### Scripts úteis
 
@@ -90,7 +93,7 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 - `npm run lint` — executa verificação de tipos TypeScript (`tsc --noEmit`).
 - `npm run build` — gera o build de produção do frontend em `dist/`.
 - `npm start` — inicia o servidor em modo produção servindo `dist/`.
-- `npm test` — suíte de testes (caracterização + idempotência/ledger + reservas; os testes de PostgreSQL ficam ignorados sem as variáveis de banco).
+- `npm test` — suíte de testes (caracterização + idempotência/ledger + reservas + mensageria/outbox com broker simulado; os testes de PostgreSQL ficam ignorados sem as variáveis de banco).
 - `npm run test:pg` — testes de integração contra os PostgreSQL do Compose (executados em série para evitar corrida de DDL). Requer `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO` e `DATABASE_URL_PREPARO`.
 - `npm run test:e2e` — testes ponta a ponta no navegador (Playwright). Sobem automaticamente uma instância própria em `http://127.0.0.1:3100`, sem interferir na instância de desenvolvimento da porta 3000.
 
@@ -108,7 +111,7 @@ DATABASE_URL_PREPARO='postgresql://ru_preparo:ru_preparo_dev@127.0.0.1:5435/prep
 npm run test:pg
 ```
 
-A suíte cobre: cobrança/estorno idempotentes (inclusive 3 chamadas concorrentes) e 200 reservas simultâneas para 150 vagas sem estourar a capacidade.
+A suíte cobre: cobrança/estorno idempotentes (inclusive 3 chamadas concorrentes), 200 reservas simultâneas para 150 vagas sem estourar a capacidade, CQRS/replay e a outbox transacional (rollback não deixa resíduo; evento retido com broker fora do ar é publicado ao voltar).
 
 Endpoints adicionais:
 

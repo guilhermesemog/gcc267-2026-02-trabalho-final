@@ -62,6 +62,26 @@ services:
     networks:
       - ru-network
 
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: ru-rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-guest}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "${RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
+    healthcheck:
+      # ping sobe antes do listener AMQP; esta checagem espera a porta 5672 aceitar conexões.
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - ru-network
+
   web:
     build:
       context: .
@@ -75,6 +95,8 @@ services:
         condition: service_healthy
       postgres-preparo:
         condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     ports:
       - "${PORT:-3000}:3000"
     environment:
@@ -83,6 +105,7 @@ services:
       DATABASE_URL_PEDIDO: ${DATABASE_URL_PEDIDO:-postgresql://${PEDIDO_DB_USER:-ru_pedido}:${PEDIDO_DB_PASSWORD:-ru_pedido_dev}@postgres-pedido:5432/${PEDIDO_DB_NAME:-pedido_db}}
       DATABASE_URL_PAGAMENTO: ${DATABASE_URL_PAGAMENTO:-postgresql://${PAGAMENTO_DB_USER:-ru_pagamento}:${PAGAMENTO_DB_PASSWORD:-ru_pagamento_dev}@postgres-pagamento:5432/${PAGAMENTO_DB_NAME:-pagamento_db}}
       DATABASE_URL_PREPARO: ${DATABASE_URL_PREPARO:-postgresql://${PREPARO_DB_USER:-ru_preparo}:${PREPARO_DB_PASSWORD:-ru_preparo_dev}@postgres-preparo:5432/${PREPARO_DB_NAME:-preparo_db}}
+      RABBITMQ_URL: ${RABBITMQ_URL:-amqp://${RABBITMQ_USER:-guest}:${RABBITMQ_PASSWORD:-guest}@rabbitmq:5672}
       COZINHA_PASSCODE: ${COZINHA_PASSCODE:-}
       GESTOR_PASSCODE: ${GESTOR_PASSCODE:-}
       SESSION_SECRET: ${SESSION_SECRET:-}

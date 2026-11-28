@@ -46,3 +46,20 @@ Adotar a opção 2, com estes contratos:
 - O read model passa a ser eventualmente consistente — previsto em ADR-003.
 - ADR-005 continua tratando apenas da orquestração da SAGA; a numeração equivocada dos briefs
   (que citavam ADR-005 para o broker) foi corrigida.
+
+## Registro de execução (BR-01)
+
+- Branch/worktree: `work/br-01-mensageria-outbox` em `/tmp/opencode/ru-digital-br-01`, base `cc3045a`.
+- Implementado: `MessageBus`/`InMemoryBus`/`RabbitBus`, topologia topic + DLQ declarada em código,
+  `outbox` nos três contextos com gravação na transação do agregado, relay com retry, consumidor
+  com `processed_messages(fila, event_id)` na mesma transação da projeção e do event store.
+- Dependência adicionada: `amqplib` e seu tipo `@types/amqplib` (dev), conforme decisão acima.
+- Validação: `npm run lint`, `npm test` (43 aprovados / 9 ignorados), `npm run test:pg`
+  (9 aprovados, incluindo 2 novos de outbox) e `npm run test:e2e` (4 aprovados). Compose subiu
+  os 5 serviços com RabbitMQ healthy; exchanges `ru.eventos`/`ru.dlq` (topic) e filas
+  `ru.readmodel`/`ru.readmodel.dlq` confirmadas via API de gestão. Teste de caos real: com o
+  broker parado, um pedido gravou 2 eventos na outbox sem perda; ao religar, o relay publicou,
+  zerou os pendentes e o consumidor atualizou a projeção (8 eventos, 8 processados, 2 pedidos,
+  DLQ vazia). Replay via `POST /api/bff/reconstruir` processou 8 eventos e reconstruiu 2 pedidos.
+- Status da decisão: implementada e validada; permanece `Aceita`, aguardando revisão/integração
+  pelo orquestrador (sem merge/push nesta rodada).

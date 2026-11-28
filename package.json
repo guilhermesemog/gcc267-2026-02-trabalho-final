@@ -14,7 +14,9 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@types/amqplib": "^0.10.7",
     "@types/pg": "^8.23.1",
+    "amqplib": "^0.10.9",
     "express": "^4.21.2",
     "lucide-react": "^0.475.0",
     "pg": "^8.23.1",

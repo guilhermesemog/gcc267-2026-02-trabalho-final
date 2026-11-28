@@ -9,6 +9,7 @@ import {
   TransacaoCarteira,
 } from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
+import { SQL_CRIAR_OUTBOX } from '../readmodel/outbox';
 
 // Armazenamento isolado em memória (fallback quando DATABASE_URL_PAGAMENTO não estiver definida)
 const carteirasStore = new Map<string, PerfilUsuario>();
@@ -341,6 +342,9 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
         criado_em TIMESTAMPTZ NOT NULL
       );
     `);
+
+    // BR-01: outbox no mesmo banco do agregado (eventos gravados na transação do comando).
+    await client.query(SQL_CRIAR_OUTBOX);
 
     await client.query(
       `INSERT INTO pagamento_config (chave, valor)
