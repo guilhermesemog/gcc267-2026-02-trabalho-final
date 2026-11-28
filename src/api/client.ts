@@ -10,10 +10,36 @@ import {
   UsuarioAutenticado,
 } from '../types/ru';
 
-let inMemoryToken: string | null = null;
+// A sessão sobrevive a recarregamentos da página (HMR do Vite, F5 ou reconexão).
+// sessionStorage evita que o token fique preso em outra aba após fechar o navegador.
+const TOKEN_STORAGE_KEY = 'ru-digital-token';
+
+function lerTokenSalvo(): string | null {
+  try {
+    return typeof window === 'undefined' ? null : window.sessionStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+let inMemoryToken: string | null = lerTokenSalvo();
 
 export function setAuthToken(token: string | null) {
   inMemoryToken = token;
+  try {
+    if (typeof window === 'undefined') return;
+    if (token) {
+      window.sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ambiente sem storage: o token continua válido apenas em memória.
+  }
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryToken;
 }
 
 export class ApiError extends Error {
@@ -96,7 +122,7 @@ export interface AuthSessionResponse {
 export interface FazerPedidoResponse {
   ok: boolean;
   httpStatus?: number;
-  codigoErro?: 'SERVICO_INDISPONIVEL' | 'SALDO_INSUFICIENTE';
+  codigoErro?: 'SERVICO_INDISPONIVEL' | 'SALDO_INSUFICIENTE' | 'SEM_VAGAS' | 'ESTORNADO';
   motivo?: string;
   comanda: Comanda;
   preparo?: ItemPreparo;
@@ -129,6 +155,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  obterMe: () => requestJson<{ usuario: UsuarioAutenticado }>('/api/auth/me'),
 
   logout: () =>
     requestJson<{ ok: boolean }>('/api/auth/logout', {
