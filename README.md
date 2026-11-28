@@ -136,6 +136,15 @@ Endpoints adicionais:
 - `GET /api/bff/meus-pedidos` (perfil `aluno`) e `GET /api/bff/painel-turno/:turnoId` (perfis `cozinha`/`gestao`) — consulta agregada do read model.
 - `POST /api/bff/reconstruir` (perfil `gestao`) — limpa a projeção e reconstrói todos os pedidos a partir dos eventos; responde quantos eventos foram processados.
 
+### Cardápio por data/refeição e preço por categoria (BR-02 / ADR-012)
+
+- `GET /api/pedido/cardapio?data=AAAA-MM-DD&refeicao=almoço|jantar` — itens do cardápio da data/refeição. Sem filtro, devolve o cardápio de hoje (almoço), contrato usado pela interface atual.
+- `GET /api/pedido/cardapio/pratos` e `POST /api/pedido/cardapio/pratos` (perfil `gestao`) — lista e cadastra pratos (nome, descrição, tipo e calorias).
+- `POST /api/pedido/cardapio/montar` (perfil `gestao`) — monta/remonta o cardápio de uma data+refeição com uma lista de pratos e preços explícitos por categoria: `precos: { ALUNO, SERVIDOR, VISITANTE }`. Valores ausentes são permitidos, mas recusam pedidos da categoria correspondente.
+- `POST /api/saga/fazer-pedido` aceita `data` e `refeicao` opcionais para escolher o cardápio que precifica os itens; sem eles, usa o cardápio do dia ou o da data/refeição do `turnoId`.
+- A categoria do comensal é derivada do `vinculo` (case-insensitive): `Discente` → `ALUNO`, `Docente`/`Técnico` → `SERVIDOR`, demais → `VISITANTE`. O Pedido calcula o valor e envia apenas o total ao Pagamento.
+- Sem preço para a categoria, item fora da data/refeição ou item indisponível, o pedido é recusado (`PRECO_NAO_CADASTRADO`, `ITEM_FORA_DO_CARDAPIO`, `ITEM_INDISPONIVEL`) antes de criar comanda, reservar porção ou cobrar.
+
 ## Estrutura do projeto
 
 - `server.ts` — entrada da API REST, autenticação, autorização por perfil e servidor web.
@@ -151,7 +160,7 @@ Endpoints adicionais:
 
 - [`docs/visao-produto.md`](docs/visao-produto.md) — problema, público-alvo e transação distribuída
 - [`docs/equipe.md`](docs/equipe.md) — integrantes e organização do time
-- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 011)
+- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 012)
 - [`docs/dominio/`](docs/dominio/) — Event Storming e diagramas C4 (níveis 1 e 2)
 - [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
 - [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários
