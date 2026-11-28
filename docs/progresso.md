@@ -1,14 +1,40 @@
 # Progresso do RU Digital — estado em 28/11/2026
 
-Este documento consolida **o que já foi entregue**, **as evidências** e **o que falta**, seguindo a especificação `docs/agentes/Especificação de Requisitos — RU Digital.md` e as decisões em `docs/adr/`. O método usado (TDD e construção incremental) está registrado em [`docs/abordagem-tdd.md`](abordagem-tdd.md).
+Este documento consolida **o que já foi entregue**, **as evidências** e **o que falta**, agora sob a fonte de verdade `docs/escopo-reduzido-oficial.md` e as decisões em `docs/adr/`. O método usado (TDD e construção incremental) está registrado em [`docs/abordagem-tdd.md`](abordagem-tdd.md). As Seções 1 a 6 são o registro histórico da especificação ampliada; para fins de escopo vale apenas a Seção 0 abaixo.
 
 ## 0. Replanejamento para o escopo reduzido (28/11/2026)
 
-- **Nova fonte de verdade:** `docs/escopo-reduzido-oficial.md` (commit `459550f`). A especificação ampliada deixa de valer como escopo; o código já entregue permanece, mas não deve ser estendido para fora do checklist.
-- **Lacunas do checklist (Seção 8 da nova spec):** (1) Pagamento e Preparo ainda não são serviços extraídos — os perfis `SERVICE_ROLE` carregam todos os contextos (ADR-014); (2) circuit breaker/retry/timeout são internos, sem biblioteca; (3) contratos mínimos (`POST /pedidos` → 202, `/bff/meus-pedidos`, `/cozinha/fila`, `/admin/gateway/falha`, cabeçalho `comensalId`); (4) roteiro de vídeo alinhado à Seção 9.
-- **Decisões aprovadas:** ADR-017 (aliases, sem quebrar rotas legadas), ADR-018 (extração HTTP com `PAGAMENTO_URL`/`PREPARO_URL` e fallback local), ADR-019 (`opossum` no BFF e no Núcleo→Pagamento).
-- **Fila ativa (serial, por conflito de arquivos):** BR-09 (docs) → BR-10 (contratos) → BR-11 (extrair Pagamento) → BR-12 (extrair Preparo) → BR-13 (`opossum` no BFF) → BR-14 (vídeo/README).
-- As seções seguintes registram o estado da implementação anterior; os briefs BR-09 a BR-14 são agora a fila de trabalho.
+### Nova fonte de verdade
+
+`docs/escopo-reduzido-oficial.md` (registrada no commit `459550f`) substitui a especificação ampliada para fins de escopo. O código já entregue permanece e não será estendido; nenhum item fora do checklist da Seção 8 da nova spec é prometido. A visão de produto em `docs/visao-produto.md` foi realinhada à Seção 1 (problema, público e transação da SAGA).
+
+### Lacunas do checklist (Seção 8 da nova spec)
+
+| Item do checklist | Situação hoje | Lacuna / encaminhamento |
+|---|---|---|
+| ≥2 serviços implantáveis sozinhos | Perfis `SERVICE_ROLE` carregam os três contextos no mesmo processo (ADR-014) | Extrair Pagamento e Preparo com chamadas HTTP (BR-11 e BR-12) |
+| Timeout, retry, Circuit Breaker | Resiliência interna, sem biblioteca dedicada | Usar `opossum` no BFF e no Núcleo→Pagamento (BR-13, ADR-019) |
+| Contratos mínimos | Rotas e respostas ainda seguem a spec ampliada | `POST /pedidos` → 202, `/bff/meus-pedidos`, `/cozinha/fila`, `/admin/gateway/falha`, cabeçalho `comensalId` via aliases (BR-10, ADR-017) |
+| README que sobe do zero + roteiro do vídeo | README e roteiro do caos refletem a spec ampliada | README reprodutível e roteiro de vídeo alinhado às Seções 6 e 9 (BR-14) |
+
+Os demais itens do checklist (3 contextos, 3 bancos, RabbitMQ, BFF, SAGA com compensação, read model CQRS, Outbox, consumidor idempotente, ADRs, correlation-id e CI) já têm evidência nas Seções 2 e 3.
+
+### Decisões aprovadas
+
+ADR-017 (aliases, sem quebrar rotas legadas), ADR-018 (extração HTTP com `PAGAMENTO_URL`/`PREPARO_URL` e fallback local), ADR-019 (`opossum` no BFF e no Núcleo→Pagamento). ADRs anteriormente escritos não foram renumerados.
+
+### Plano N1-N6 (fila serial, por conflito de arquivos)
+
+| Etapa | Tarefa | Entrega |
+|---|---|---|
+| N1 | BR-09 | Alinhamento documental ao escopo reduzido (visão, índice de ADRs, progresso) |
+| N2 | BR-10 | Contratos mínimos da spec reduzida via aliases |
+| N3 | BR-11 | Extração do serviço de Pagamento |
+| N4 | BR-12 | Extração do serviço de Preparo |
+| N5 | BR-13 | `opossum` no BFF (circuit breaker/timeout/retry) |
+| N6 | BR-14 | Roteiro de vídeo e README reprodutível |
+
+As seções seguintes registram o estado da implementação anterior; a fila ativa é N1-N6 (BR-09 a BR-14).
 
 ## 1. Estado da entrega
 
@@ -91,7 +117,10 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | RNF-07 / RNF-08 (p95, cobertura 70%, Sonar) | ⚠️ — cobertura 82,79% e Sonar configurado por secret; p95 não medido |
 | RNF-09 / RNF-10 (custo, config por env) | ✅ — `.env.example` ampliado com `RABBITMQ_URL`, `TRACING_ENABLED` e variáveis de perfil |
 
-## 4. O que falta — priorização
+## 4. O que falta — priorização (registro histórico)
+
+> Esta seção reflete a spec ampliada. Itens fora do checklist da spec reduzida não estão planejados;
+> a fila ativa é a Seção 0 (N1-N6 / BR-09 a BR-14).
 
 | Ordem | Tarefa | Brief | Impacto |
 |---|---|---|---|
@@ -103,8 +132,8 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | 6 | ✅ BR-06 integrado: contratos OpenAPI e implantação por perfis | `docs/briefs/BR-06-contratos-perfis-servico.md` | D3 concluído |
 | 7 | ✅ BR-07 integrado: Event Sourcing da carteira com snapshot e replay | `docs/briefs/BR-07-event-sourcing-carteira.md` | D6 concluído |
 | 8 | ✅ BR-08 integrado: cobertura, gitleaks, Sonar opcional e README | `docs/briefs/BR-08-cicd-cobertura.md` | D8 concluído |
-| 9 | Notificação simulada (RF-23), meios externos/falha injetável rica (RF-11..14) e estados extras do pedido (RF-06) | a criar (novo brief) | Bônus e refinamentos; exigem decisão de provedor/comportamento |
-| 10 | Deploy externo em camada gratuita e ativação do SonarCloud | — | Dependem de conta/provedor/token decididos por humano |
+| 9 | Notificação simulada (RF-23), meios externos/falha injetável rica (RF-11..14) e estados extras do pedido (RF-06) | — | ❌ Fora de escopo na spec reduzida — não será feito |
+| 10 | Deploy externo em camada gratuita e ativação do SonarCloud | — | ❌ Fora de escopo na spec reduzida — basta deploy local reprodutível via Compose |
 
 `docs/briefs/BR-04-evidencias-arquitetura.md` está implementado e aguardando revisão/integração.
 
@@ -125,4 +154,4 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 ## 6. Estado final da rodada
 
-Os oito briefs da sequência aprovada estão implementados, revisados, integrados e publicados no fork. A marcação de `Concluída` nos briefs e o merge do PR #1 no upstream dependem da **revisão humana**, conforme a persona. O que resta de produto é bônus/refinamento (RF-06, RF-11..14, RF-23) e decisões externas (SonarCloud e deploy).
+Os oito briefs da rodada anterior estão implementados, revisados, integrados e publicados no fork (registro histórico). A marcação de `Concluída` e o merge no upstream dependem da **revisão humana**. RF-06, RF-11..14, RF-23, SonarCloud e deploy externo ficam **fora de escopo** pela spec reduzida; o trabalho ativo é o plano N1-N6 da Seção 0.
