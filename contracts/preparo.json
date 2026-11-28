@@ -1014,6 +1014,301 @@
           }
         }
       }
+    },
+    "/internal/preparo/reservar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): reserva de porção chamada pelo Núcleo via API do serviço Preparo.",
+        "description": "API de serviço para serviço. `pedidoId` é a chave de idempotência e `correlationId` também viaja no cabeçalho X-Correlation-Id.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pedidoId", "correlationId"],
+                "properties": {
+                  "pedidoId": { "type": "string" },
+                  "turnoId": { "type": "string" },
+                  "correlationId": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reserva criada ou já existente para o pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok"],
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "reserva": {
+                      "type": "object",
+                      "required": ["id", "pedidoId", "turnoId", "estado", "expiraEm", "correlationId"],
+                      "properties": {
+                        "id": { "type": "string" },
+                        "pedidoId": { "type": "string" },
+                        "turnoId": { "type": "string" },
+                        "estado": { "type": "string" },
+                        "expiraEm": { "type": "string" },
+                        "correlationId": { "type": "string" },
+                        "criadoEm": { "type": "string" }
+                      }
+                    },
+                    "codigoErro": { "type": "string" },
+                    "motivo": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de reserva inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/liberar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): compensação da SAGA libera a porção reservada.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pedidoId", "correlationId"],
+                "properties": { "pedidoId": { "type": "string" }, "correlationId": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Indica se havia reserva ativa para liberar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["liberada"],
+                  "properties": { "liberada": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de liberação inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/confirmar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): confirma a reserva após o pagamento aprovado.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pedidoId", "correlationId"],
+                "properties": { "pedidoId": { "type": "string" }, "correlationId": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Indica se a reserva foi confirmada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["confirmada"],
+                  "properties": { "confirmada": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de confirmação inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/reserva/{pedidoId}": {
+      "get": {
+        "summary": "ADR-018 (BR-12): consulta da reserva usada na retomada da SAGA.",
+        "security": [],
+        "parameters": [
+          { "name": "pedidoId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reserva do pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "pedidoId", "turnoId", "estado", "expiraEm", "correlationId"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "pedidoId": { "type": "string" },
+                    "turnoId": { "type": "string" },
+                    "estado": { "type": "string" },
+                    "expiraEm": { "type": "string" },
+                    "correlationId": { "type": "string" },
+                    "criadoEm": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Reserva não encontrada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/enfileirar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): pedido confirmado enviado para a fila da cozinha.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["codigoPedido", "comandaId", "usuarioId", "usuarioNome", "itens", "correlationId"],
+                "properties": {
+                  "codigoPedido": { "type": "string" },
+                  "comandaId": { "type": "string" },
+                  "usuarioId": { "type": "string" },
+                  "usuarioNome": { "type": "string" },
+                  "itens": { "type": "array", "items": { "type": "object" } },
+                  "observacao": { "type": "string" },
+                  "codigoRetirada": { "type": "string" },
+                  "correlationId": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Item criado na fila da cozinha.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "comandaId", "status"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "codigoPedido": { "type": "string" },
+                    "comandaId": { "type": "string" },
+                    "usuarioId": { "type": "string" },
+                    "usuarioNome": { "type": "string" },
+                    "itensResumo": { "type": "string" },
+                    "status": { "type": "string" },
+                    "codigoRetirada": { "type": "string" },
+                    "correlationId": { "type": "string" },
+                    "criadoEm": { "type": "string" },
+                    "atualizadoEm": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de enfileiramento inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/fila": {
+      "get": {
+        "summary": "ADR-018 (BR-12): fila da cozinha consultada pelo Núcleo/BFF via API.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Fila de pedidos confirmados.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["fila"],
+                  "properties": {
+                    "fila": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["id", "comandaId", "status"],
+                        "properties": {
+                          "id": { "type": "string" },
+                          "comandaId": { "type": "string" },
+                          "status": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

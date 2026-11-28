@@ -5,7 +5,10 @@ import {
   EstadoSagaPedido,
   EtapaSaga,
   ExecucaoSaga,
+  ItemPreparo,
+  Reserva,
   ResultadoCobranca,
+  ResultadoReserva,
 } from '../../types/ru';
 import {
   circuitoEstornoHttp,
@@ -15,6 +18,19 @@ import {
   obterPerfilHttp,
   urlPagamento,
 } from '../clients/pagamento';
+import {
+  circuitoFilaHttp,
+  circuitoLiberacaoPreparoHttp,
+  circuitoPreparoHttp,
+  confirmarReservaHttp,
+  enfileirarPedidoHttp,
+  liberarReservaHttp,
+  listarFilaHttp,
+  obterReservaHttp,
+  reservarPorcaoHttp,
+  resetCircuitosPreparo,
+  urlPreparo,
+} from '../clients/preparo';
 import { pagamentoContext } from '../contexts/pagamento';
 import { pedidoContext } from '../contexts/pedido';
 import { preparoContext } from '../contexts/preparo';
@@ -66,6 +82,7 @@ class CircuitoPagamento {
     this.local.reset();
     circuitoPagamentoHttp.reset();
     circuitoEstornoHttp.reset();
+    resetCircuitosPreparo();
   }
 
   executar<T>(operacao: () => Promise<T> | T): Promise<T> {
@@ -149,6 +166,96 @@ async function estornarComResiliencia(input: {
       { tentativas: 3, atrasoBaseMs: 50 }
     )
   );
+}
+
+type EntradaReserva = Parameters<typeof preparoContext.reservarPorcao>[0];
+type EntradaEnfileirar = Parameters<typeof preparoContext.enfileirarPedido>[0];
+type ResultadoReservaSaga =
+  | ResultadoReserva
+  | { ok: false; codigoErro: 'SERVICO_INDISPONIVEL'; motivo: string };
+
+/**
+ * ADR-018/ADR-019: passos do Preparo permanecem em processo sem `PREPARO_URL`.
+ * Com a URL, usam a API do serviço protegida por opossum, timeout explícito e retry
+ * apenas nas operações idempotentes (reserva/liberação/confirmação por `pedidoId`).
+ */
+async function reservarPorcaoComResiliencia(input: EntradaReserva): Promise<ResultadoReservaSaga> {
+  if (!urlPreparo()) return preparoContext.reservarPorcao(input);
+  return circuitoPreparoHttp.executar(() =>
+    retry(
+      () => withTimeout(() => reservarPorcaoHttp(input), TIMEOUT_PADRAO_MS, 'preparo.reservarPorcao'),
+      { tentativas: 3, atrasoBaseMs: 50 }
+    )
+  );
+}
+
+/** Compensação: nunca lança exceção — a liberação local também apenas devolve `false`. */
+async function liberarReservaComResiliencia(
+  pedidoId: string,
+  correlationId: string
+): Promise<boolean> {
+  if (!urlPreparo()) return preparoContext.liberarReserva(pedidoId);
+  try {
+    return await circuitoLiberacaoPreparoHttp.executar(() =>
+      retry(
+        () =>
+          withTimeout(
+            () => liberarReservaHttp(pedidoId, correlationId),
+            TIMEOUT_PADRAO_MS,
+            'preparo.liberarReserva'
+          ),
+        { tentativas: 3, atrasoBaseMs: 50 }
+      )
+    );
+  } catch (err) {
+    log('warn', 'preparo.liberacao', {
+      pedidoId,
+      motivo: err instanceof Error ? err.message : String(err),
+    });
+    return false;
+  }
+}
+
+async function confirmarReservaComResiliencia(
+  pedidoId: string,
+  correlationId: string
+): Promise<boolean> {
+  if (!urlPreparo()) return preparoContext.confirmarReserva(pedidoId);
+  return circuitoPreparoHttp.executar(() =>
+    retry(
+      () =>
+        withTimeout(
+          () => confirmarReservaHttp(pedidoId, correlationId),
+          TIMEOUT_PADRAO_MS,
+          'preparo.confirmarReserva'
+        ),
+      { tentativas: 3, atrasoBaseMs: 50 }
+    )
+  );
+}
+
+/** Enfileirar não tem chave única na fila: sem retry para não duplicar a entrada. */
+async function enfileirarPedidoComResiliencia(input: EntradaEnfileirar): Promise<ItemPreparo> {
+  if (!urlPreparo()) return preparoContext.enfileirarPedido(input);
+  return circuitoPreparoHttp.executar(() =>
+    withTimeout(() => enfileirarPedidoHttp(input), TIMEOUT_PADRAO_MS, 'preparo.enfileirarPedido')
+  );
+}
+
+async function listarFilaComResiliencia(correlationId?: string): Promise<ItemPreparo[]> {
+  if (!urlPreparo()) return preparoContext.listarFila();
+  return circuitoFilaHttp.executar(() =>
+    withTimeout(() => listarFilaHttp(correlationId), TIMEOUT_PADRAO_MS, 'preparo.listarFila')
+  );
+}
+
+async function obterReservaComResiliencia(
+  pedidoId: string,
+  correlationId?: string
+): Promise<Reserva | undefined> {
+  return urlPreparo()
+    ? obterReservaHttp(pedidoId, correlationId)
+    : preparoContext.obterReserva(pedidoId);
 }
 
 /** Span raiz da SAGA: o traceId vem do middleware HTTP quando executada via API. */
@@ -576,7 +683,7 @@ async function compensar(
     });
   }
 
-  await preparoContext.liberarReserva(contexto.dados.comanda.id);
+  await liberarReservaComResiliencia(contexto.dados.comanda.id, contexto.dados.correlationId);
   adicionarEtapa(contexto.etapas, {
     ordem: estornar ? 6 : 4,
     contexto: 'Preparo',
@@ -638,11 +745,11 @@ async function continuarConfirmacao(contexto: ContextoSaga) {
     contexto.dados.comanda = comandaConfirmada;
 
     // A fila não tem chave única por comanda: verifica antes de enfileirar para não duplicar.
-    const fila = await preparoContext.listarFila();
+    const fila = await listarFilaComResiliencia(contexto.dados.correlationId);
     const jaEnfileirado = fila.find((item) => item.comandaId === comandaConfirmada.id);
     const preparo =
       jaEnfileirado ??
-      (await preparoContext.enfileirarPedido({
+      (await enfileirarPedidoComResiliencia({
         codigoPedido: comandaConfirmada.codigo,
         comandaId: comandaConfirmada.id,
         usuarioId: contexto.dados.usuarioId,
@@ -652,7 +759,7 @@ async function continuarConfirmacao(contexto: ContextoSaga) {
         codigoRetirada: comandaConfirmada.codigoRetirada,
         correlationId: contexto.dados.correlationId,
       }));
-    await preparoContext.confirmarReserva(comandaConfirmada.id);
+    await confirmarReservaComResiliencia(comandaConfirmada.id, contexto.dados.correlationId);
 
     adicionarEtapa(contexto.etapas, {
       ordem: 4,
@@ -760,11 +867,21 @@ async function continuarCobranca(contexto: ContextoSaga) {
 async function continuarReserva(contexto: ContextoSaga) {
   await salvarCheckpoint(contexto, 'RESERVANDO', 'reservarPorcao');
   // Passo 2: Preparo reserva a porção ANTES de qualquer cobrança (RF-18).
-  const reserva = await preparoContext.reservarPorcao({
-    pedidoId: contexto.dados.comanda.id,
-    turnoId: contexto.dados.turnoId,
-    correlationId: contexto.dados.correlationId,
-  });
+  let reserva: ResultadoReservaSaga;
+  try {
+    reserva = await reservarPorcaoComResiliencia({
+      pedidoId: contexto.dados.comanda.id,
+      turnoId: contexto.dados.turnoId,
+      correlationId: contexto.dados.correlationId,
+    });
+  } catch (err) {
+    // Circuit aberto/timeout no modo HTTP: mesma compensação de uma reserva sem vagas.
+    reserva = {
+      ok: false,
+      codigoErro: 'SERVICO_INDISPONIVEL',
+      motivo: err instanceof Error ? err.message : 'Preparo indisponível.',
+    };
+  }
 
   if (!reserva.ok) {
     adicionarEtapa(contexto.etapas, {
@@ -933,7 +1050,10 @@ async function retomarUm(registro: Awaited<ReturnType<typeof obterSagaPedido>>) 
       await continuarReserva(contexto);
       return;
     case 'COBRANDO': {
-      const reserva = await preparoContext.obterReserva(contexto.dados.comanda.id);
+      const reserva = await obterReservaComResiliencia(
+        contexto.dados.comanda.id,
+        contexto.dados.correlationId
+      );
       if (reservaExpirada(reserva)) {
         await compensar(
           contexto,
@@ -959,7 +1079,10 @@ async function retomarUm(registro: Awaited<ReturnType<typeof obterSagaPedido>>) 
         );
         return;
       }
-      const reserva = await preparoContext.obterReserva(contexto.dados.comanda.id);
+      const reserva = await obterReservaComResiliencia(
+        contexto.dados.comanda.id,
+        contexto.dados.correlationId
+      );
       if (reservaExpirada(reserva)) {
         await compensar(
           contexto,

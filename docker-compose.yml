@@ -150,12 +150,17 @@ services:
       <<: *web-depends
       web-pagamento:
         condition: service_healthy
+      web-preparo:
+        condition: service_healthy
     environment:
       <<: *web-environment
       SERVICE_ROLE: nucleo
       # ADR-018: com a URL definida, a SAGA cobra/estorna via API do serviço.
       PAGAMENTO_URL: ${PAGAMENTO_URL:-http://web-pagamento:3000}
       PAGAMENTO_TIMEOUT_MS: ${PAGAMENTO_TIMEOUT_MS:-2000}
+      # ADR-018 (BR-12): reserva/fila da cozinha também passam pela API do serviço.
+      PREPARO_URL: ${PREPARO_URL:-http://web-preparo:3000}
+      PREPARO_TIMEOUT_MS: ${PREPARO_TIMEOUT_MS:-2000}
 
   web-pagamento:
     <<: *web-base
