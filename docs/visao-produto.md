@@ -1,52 +1,73 @@
 # Visão de Produto — Restaurante Universitário (D6)
 
+> Alinhada à **Seção 1** de `docs/escopo-reduzido-oficial.md`, a fonte de verdade desde 28/11/2026.
+> O que não está no escopo reduzido não é prometido aqui.
+
 ## Problema
 
-Nosso cenário problema parte de um restaurante universitário onde o fluxo de refeições depende de processos manuais e desconectados: o cardápio do dia não tem um lugar único e confiável de consulta, o pagamento é feito à parte (dinheiro, cartão, ficha física) sem relação direta com o pedido, e a cozinha não tem visibilidade estruturada da fila de preparo. Isso gera filas, erros de cobrança e falta de rastreabilidade sobre o que foi pedido, pago e preparado.
+Filas e falta de previsibilidade no Restaurante Universitário. Hoje o cardápio e as vagas por turno não
+são consultáveis de forma confiável antes do pedido, a cobrança acontece separadamente do pedido e a
+cozinha não enxerga a fila de preparo de forma estruturada. O resultado é espera, cobrança sem
+relação com a refeição e pouca rastreabilidade entre o que foi pedido, pago e preparado.
 
 ## Público-alvo
 
-- **Alunos, docentes e servidores** que fazem refeições no restaurante universitário e precisam consultar o cardápio, fazer pedidos e controlar seu saldo de forma simples.
-- **Equipe do restaurante (cozinha/balcão)** que precisa saber, em tempo real, o que foi pedido e pago, para organizar o preparo.
-- **Gestão do RU** que precisa cadastrar o cardápio diário e acompanhar a operação.
+- **Alunos (comensais):** consultam o cardápio do dia e os turnos com vagas, pedem uma refeição e
+  acompanham o status do próprio pedido.
+- **Cozinha:** enxerga a fila de pedidos confirmados e trabalha com a capacidade do turno já reservada.
+
+Não há autenticação neste escopo: o pedido é identificado por um `comensalId` enviado no cabeçalho.
 
 ## Proposta de valor
 
-Uma plataforma que integra três frentes do dia a dia do restaurante — **cardápio/pedido**, **pagamento (carteira digital)** e **preparo** — permitindo que o usuário monte sua comanda a partir do cardápio fixo do dia, pague com saldo pré-carregado na carteira, e acompanhe o status do preparo até a retirada. A equipe da cozinha, por sua vez, enxerga a fila de pedidos já pagos, sem depender de conferência manual.
+Uma transação única e previsível: o aluno pede uma refeição a partir de dados de seed, uma porção é
+reservada no turno, o pagamento é cobrado em um gateway simulado e o pedido é confirmado. Se a
+cobrança falha, a reserva é liberada e o pedido é cancelado — sem débito e sem comanda "pendurada".
+A cozinha acompanha apenas a fila de pedidos confirmados.
 
 ## Contextos delimitados (Bounded Contexts)
 
 | Contexto | Responsabilidade |
 |---|---|
-| **Pedido** | Cardápio fixo diário (publicado no site), cadastro de refeições, montagem da comanda |
-| **Pagamento** | Carteira digital do usuário: recarga de saldo e cobrança pelo pedido |
-| **Preparo** | Fila de produção do restaurante, atualização de status (recebido → em preparo → pronto → retirado) |
+| **Pedido** | Criar o pedido, orquestrar a SAGA e manter o estado do pedido (`PENDENTE`, `CONFIRMADO`, `CANCELADO`); cardápio fixo de seed |
+| **Pagamento** | Cobrar o valor fixo e estornar; gateway simulado com falha configurável (`normal`, `recusar`, `timeout`) |
+| **Preparo** | Capacidade fixa do turno de seed, reservar e liberar porção, fila da cozinha |
 
-Cada contexto será dono do seu próprio banco de dados (Database per Service), conforme exigido pelo checklist arquitetural da disciplina.
+Cada contexto é dono do próprio banco (Database per Service) e não acessa tabelas dos outros. A
+entrada única é um Gateway/BFF, que roteia, propaga `X-Correlation-Id` e agrega a consulta de pedidos.
 
-## A transação que atravessa contextos (candidata a SAGA)
+## A transação que atravessa contextos (SAGA)
 
-### Fluxo: Fazer Pedido
+### Fluxo: fazer pedido
 
-1. **Pedido** — usuário monta a comanda a partir do cardápio do dia e solicita o pedido.
-2. **Pagamento** — o serviço de Pagamento tenta **cobrar** o valor da comanda na carteira do usuário.
-   - Se o saldo for **insuficiente**, o pagamento é recusado.
-3. **Preparo** — com o pagamento confirmado, o pedido é enviado para a fila da cozinha (status inicial: *recebido*).
+1. **Pedido** — cria o pedido como `PENDENTE`.
+2. **Preparo** — reserva uma porção no turno escolhido (compensação: liberar a reserva).
+3. **Pagamento** — cobra o valor fixo no gateway simulado (compensação: estornar).
+4. **Pedido** — confirma o pedido; a cozinha o vê na fila.
 
-**Porque essa transação pode falhar no meio:**
+**Por que compensar:** os serviços têm bancos separados, então não existe `ROLLBACK` que desfaça um
+passo já executado em outro contexto. Sem vagas no turno, o pedido é cancelado e nada é cobrado; se o
+pagamento for recusado, a reserva é liberada e o pedido é cancelado. A SAGA é orquestrada no Pedido e
+seu estado fica persistido em `saga_pedido`.
 
-Se a cobrança na carteira falhar (saldo insuficiente, ou a carteira estar temporariamente indisponível), a comanda registrada no contexto de Pedido precisa ser **cancelada/compensada** — ela não pode ficar "pendurada" como se tivesse sido feita, já que o serviço de Pedido não tem como fazer `ROLLBACK` direto no banco do serviço de Pagamento (e vice-versa).
+## Escopo explícito (mínimo)
 
-Esse é o ponto que vai virar a **SAGA** do grupo (Encontro 5): o passo de compensação é **cancelar o pedido / liberar a comanda** caso a cobrança falhe, análogo ao exemplo de "liberar a vaga" quando o cartão é recusado.
+- Cardápio do dia e turnos com vagas a partir de dados de seed, sem tela de cadastro.
+- `POST /pedidos` (202 com `pedidoId`), `GET /bff/meus-pedidos` e `GET /cozinha/fila`.
+- Falha do gateway injetável por variável de ambiente ou `POST /admin/gateway/falha`.
+- Três cenários de falha com teste automatizado: sem vagas, pagamento recusado e mensagem duplicada
+  com efeito único.
 
-## Fora de escopo (por enquanto)
+## Fora de escopo
 
-- Múltiplos restaurantes / unidades (foco em um único RU).
-- Pagamento externo (cartão de crédito real, PIX) — a carteira interna com **recarga** é a única forma de pagamento na v1.
-- Reservas antecipadas de refeição (pedido é feito no momento).
+Carteira e recarga, preços por categoria, QR code, cancelamento pelo usuário, notificação,
+almoço/jantar separados, cadastro pelo operador, front-end elaborado, autenticação, Event Sourcing,
+teste de carga/concorrência, metas de desempenho, cobertura mínima e deploy em nuvem. A apresentação
+final é em vídeo: ele mostra a falha injetada e a SAGA compensando; não há teste de caos ao vivo.
 
-## Métricas de sucesso do projeto (didáticas)
+## Como o sucesso é verificado
 
-- Fluxo ponta a ponta funcionando: cardápio → pedido → cobrança → preparo.
-- SAGA com compensação testável (cobrança falha → pedido cancelado automaticamente).
-- Sistema **degrada, não morre** quando o serviço de Pagamento ou Preparo cai (teste do caos do Encontro 9).
+- Fluxo ponta a ponta: pedido criado → reserva → cobrança → pedido confirmado.
+- Compensação testável: sem vagas ou cobrança recusada → reserva liberada e pedido cancelado.
+- Mensagem duplicada entregue duas vezes → efeito aplicado uma única vez.
+- Subida reprodutível com `docker compose up --build` e CI verde (build + lint + testes).
