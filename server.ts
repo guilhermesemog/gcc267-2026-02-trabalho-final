@@ -7,11 +7,18 @@ import { authContext } from './src/server/auth/authContext';
 import { pagamentoContext } from './src/server/contexts/pagamento';
 import { pedidoContext } from './src/server/contexts/pedido';
 import { preparoContext } from './src/server/contexts/preparo';
-import { checkDatabasesHealth } from './src/server/db/pools';
+import { middlewareObservabilidade } from './src/server/db/observabilidade';
+import {
+  checkDatabasesHealth,
+  comporRespostaPronto,
+  comporRespostaVivo,
+} from './src/server/db/pools';
+import {
+  obterMeusPedidosBff,
+  obterPainelTurnoBff,
+} from './src/server/readmodel/bff';
 import {
   initReadModel,
-  obterMeusPedidos,
-  obterPainelTurno,
   reconstruirReadModel,
 } from './src/server/readmodel/readModel';
 import {
@@ -20,6 +27,7 @@ import {
   listarExecucoesSaga,
 } from './src/server/saga/fazerPedidoSaga';
 import { executarCancelarPedidoSaga } from './src/server/saga/cancelarPedidoSaga';
+import { circuitoPagamento } from './src/server/saga/fazerPedidoSaga';
 import { CategoriaRefeicao, RoleUsuario, StatusPreparo, UsuarioAutenticado } from './src/types/ru';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -68,8 +76,28 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   app.use(express.json());
+  // D7: correlationId, span raiz e log JSON para toda requisição.
+  app.use(middlewareObservabilidade());
 
-  // Healthcheck público
+  // Healthchecks separados (D7): liveness × readiness por contexto.
+  app.get('/health/live', (_req, res) => {
+    res.status(200).json(comporRespostaVivo());
+  });
+
+  app.get('/health/ready', async (_req, res) => {
+    const [dbHealth, pagamentoIndisponivel] = await Promise.all([
+      checkDatabasesHealth(),
+      pagamentoContext.isServicoIndisponivel().catch(() => true),
+    ]);
+    const resposta = comporRespostaPronto(
+      dbHealth,
+      circuitoPagamento.estado === 'open',
+      pagamentoIndisponivel
+    );
+    res.status(resposta.ok ? 200 : 503).json(resposta);
+  });
+
+  // Healthcheck público legado — contrato mantido para compatibilidade.
   app.get('/api/health', async (_req, res) => {
     const dbHealth = await checkDatabasesHealth();
     res.status(dbHealth.ok ? 200 : 503).json({
@@ -474,11 +502,12 @@ async function startServer() {
 
   // --- BFF / Read model (CQRS) ---
   app.get('/api/bff/meus-pedidos', requireAuth, requireRole('aluno'), async (req: AuthenticatedRequest, res) => {
-    res.json({ pedidos: await obterMeusPedidos(req.authUser!.id) });
+    // BFF degradado: aviso em vez de 500 quando uma dependência falha.
+    res.json(await obterMeusPedidosBff(req.authUser!.id));
   });
 
   app.get('/api/bff/painel-turno/:turnoId', requireAuth, requireRole('cozinha', 'gestao'), async (req, res) => {
-    res.json({ pedidos: await obterPainelTurno(String(req.params.turnoId)) });
+    res.json(await obterPainelTurnoBff(String(req.params.turnoId)));
   });
 
   app.post('/api/bff/reconstruir', requireAuth, requireRole('gestao'), async (_req, res) => {

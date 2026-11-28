@@ -82,6 +82,18 @@ services:
     networks:
       - ru-network
 
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    container_name: ru-jaeger
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "${JAEGER_UI_PORT:-16686}:16686"
+      - "${JAEGER_OTLP_HTTP_PORT:-4318}:4318"
+    networks:
+      - ru-network
+
   web:
     build:
       context: .
@@ -97,6 +109,8 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+      jaeger:
+        condition: service_started
     ports:
       - "${PORT:-3000}:3000"
     environment:
@@ -109,6 +123,8 @@ services:
       COZINHA_PASSCODE: ${COZINHA_PASSCODE:-}
       GESTOR_PASSCODE: ${GESTOR_PASSCODE:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
+      TRACING_ENABLED: ${TRACING_ENABLED:-true}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
     healthcheck:
       test:
         [

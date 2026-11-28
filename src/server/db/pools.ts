@@ -2,6 +2,8 @@ import { Pool, PoolConfig } from 'pg';
 import { DB_OPERATIONAL_DEFAULTS } from './env';
 
 export type ContextoDbNome = 'pedido' | 'pagamento' | 'preparo';
+export type PersistenceStatus = 'postgres' | 'in-memory' | 'error';
+export type StatusServico = 'up' | 'degraded';
 
 const pools: Partial<Record<ContextoDbNome, Pool>> = {};
 
@@ -121,6 +123,59 @@ export async function checkDatabasesHealth(): Promise<{
   return {
     ok: !hasError,
     mode,
+    contexts,
+  };
+}
+
+/** /health/live: o processo está vivo, independentemente das dependências. */
+export function comporRespostaVivo(): {
+  status: 'ok';
+  service: string;
+} {
+  return { status: 'ok', service: 'ru-digital' };
+}
+
+export interface ContextoReady {
+  status: StatusServico;
+  persistence: PersistenceStatus;
+}
+
+/** /health/ready: estado separado por contexto (D7). */
+export function comporRespostaPronto(
+  dbHealth: Awaited<ReturnType<typeof checkDatabasesHealth>>,
+  circuitoPagamentoAberto: boolean,
+  pagamentoIndisponivel = false
+): {
+  status: 'ok' | 'degraded';
+  service: string;
+  ok: boolean;
+  mode: 'postgres' | 'hybrid' | 'in-memory';
+  databases: Record<ContextoDbNome, PersistenceStatus>;
+  contexts: Record<ContextoDbNome, ContextoReady>;
+} {
+  const contextos: ContextoDbNome[] = ['pedido', 'pagamento', 'preparo'];
+  const contexts = Object.fromEntries(
+    contextos.map((nome) => {
+      const persistence = dbHealth.contexts[nome];
+      const pagamentoDegradado =
+        nome === 'pagamento' && (circuitoPagamentoAberto || pagamentoIndisponivel);
+      return [
+        nome,
+        {
+          status: pagamentoDegradado || persistence === 'error' ? 'degraded' : 'up',
+          persistence,
+        },
+      ];
+    })
+  ) as Record<ContextoDbNome, ContextoReady>;
+
+  const ok = Object.values(contexts).every((contexto) => contexto.status === 'up');
+  return {
+    status: ok ? 'ok' : 'degraded',
+    service: 'ru-digital',
+    ok,
+    mode: dbHealth.mode,
+    databases: dbHealth.contexts,
     contexts,
   };
 }
