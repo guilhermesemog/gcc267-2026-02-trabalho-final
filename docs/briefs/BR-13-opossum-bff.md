@@ -27,5 +27,13 @@ CRITÉRIOS DE ACEITE:
 
 VALIDAÇÃO: `npm run lint && npm test && npm run test:pg && npm run test:e2e && npm run build`.
 
-STATUS: Aprovado — aguardando início
+STATUS: Implementada — aguardando revisão/integração
 REGISTRO DE EXECUÇÃO: preencher ao iniciar e ao terminar; usar `Implementada — aguardando revisão/integração` até revisão/merge.
+
+- Início (28/11/2026): branch `work/br-13-opossum-bff`, worktree `/tmp/opencode/ru-digital-br-13`, base `feat/requisitos-ru-digital` (a4fb949). Investigação de `src/server/readmodel/bff.ts`, `src/server/clients/` e `src/server/__tests__/bff-degradado.test.ts` antes das edições.
+- TDD (28/11/2026): escrito `src/server/__tests__/bff-opossum.test.ts` primeiro, com quatro cenários falhando (`resetCircuitosBff` inexistente); ajustes de tempo/rejeição após evidência de que o `opossum` contabiliza `fires` também nas chamadas rejeitadas.
+- Arquivos alterados: `src/server/readmodel/bff.ts` (circuitos BFF próprios via adaptadores existentes, consultas HTTP Pagamento/Preparo com timeout/retry/correlation-id, avisos de degradação e fallback em processo), `src/server/__tests__/bff-opossum.test.ts` (novo), `docs/adr/0019-biblioteca-resiliencia.md` (registro BR-13), `README.md` (nota de resiliência) e este brief.
+- Decisões: `opossum@10` já declarado (BR-11) — nenhuma dependência nova e `package.json` inalterado. Circuitos `circuitoBffPagamento`/`circuitoBffPreparo` próprios, com opções padrão do ADR-019 (volumeThreshold 5, errorThresholdPercentage 99, resetTimeout 30 s, timeout 2 s). Injeção opcional `CircuitosBff` apenas para observabilidade em teste. Sem URLs, comportamento anterior preservado; nenhuma regra de domínio/SAGA/cardápio/carteira/auth alterada. Nenhum commit, merge ou push.
+- Testes/comandos (28/11/2026, todos verdes): `npm run lint` (tsc --noEmit); `npm test` (28 arquivos, 133 testes aprovados, 10 arquivos/19 testes ignorados); `npm run test:pg` (10 arquivos, 19 testes aprovados) com bancos limpos isolados em containers temporários nas portas 15433/15434/15435 e URLs exportadas apenas nesse comando; `npm run test:e2e` (13 testes aprovados, porta 3100); `npm run build` (Vite, 1602 módulos). Os três containers temporários foram removidos; os pré-existentes em 5433/5434/5435 não foram tocados.
+- Evidências de aceite: circuito fechado → aberto → meio-aberto → fechado observável nos circuitos do BFF com fail-fast sem nova chamada HTTP; `/bff/meus-pedidos` responde 200 com `degradado: true` e avisos de Pagamento/Preparo; correlation-id presente nos logs JSON (`bff.circuito.*`, `bff.degradado`) e no cabeçalho `X-Correlation-Id` das chamadas; logs de eventos seguem cobertos pela suíte existente `observabilidade.test.ts`.
+- Limitações/pendências: o BFF passa a fazer um GET de perfil/fila por consulta quando as URLs estão configuradas (custo extra aceito pelo padrão D7); revisão manual e integração/merge ficam com o orquestrador. Worktree e branch mantidos disponíveis.
