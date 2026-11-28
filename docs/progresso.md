@@ -1,6 +1,6 @@
 # Progresso do RU Digital — estado em 28/11/2026
 
-Este documento consolida **o que já foi entregue**, **as evidências** e **o que falta**, seguindo a especificação `docs/agentes/Especificação de Requisitos — RU Digital.md` e as decisões em `docs/adr/`.
+Este documento consolida **o que já foi entregue**, **as evidências** e **o que falta**, seguindo a especificação `docs/agentes/Especificação de Requisitos — RU Digital.md` e as decisões em `docs/adr/`. O método usado (TDD e construção incremental) está registrado em [`docs/abordagem-tdd.md`](abordagem-tdd.md).
 
 ## 1. Estado da entrega
 

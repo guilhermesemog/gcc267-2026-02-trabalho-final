@@ -139,6 +139,7 @@ Endpoints adicionais:
 - [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
 - [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários
 - [`docs/progresso.md`](docs/progresso.md) — entregas, evidências, cobertura da rubrica e pendências
+- [`docs/abordagem-tdd.md`](docs/abordagem-tdd.md) — metodologia TDD, camadas de teste e histórico incremental vermelho → verde
 
 ## Equipe
 
