@@ -65,6 +65,7 @@ Todos os serviços já possuem valores padrão configurados no `docker-compose.y
 - **PostgreSQL `pagamento`** (`pagamento_db`, usuário `ru_pagamento`): porta `5434`
 - **PostgreSQL `preparo`** (`preparo_db`, usuário `ru_preparo`): porta `5435`
 - **RabbitMQ** (`guest`/`guest`): AMQP na porta `5672` e painel de gestão em `http://localhost:15672`
+- **Jaeger all-in-one**: coletor OTLP/HTTP na porta `4318` e UI em `http://localhost:16686`
 
 Na primeira execução, o servidor cria automaticamente os schemas/tabelas e insere o cardápio, contas iniciais, carteiras, pedidos e execuções SAGA de exemplo.
 
@@ -86,6 +87,8 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 - `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO`, `DATABASE_URL_PREPARO` (ou variáveis individuais `*_DB_HOST`, `*_DB_PORT`, `*_DB_NAME`, `*_DB_USER`, `*_DB_PASSWORD`).
 - `SESSION_SECRET` (opcional): chave para assinatura dos tokens de sessão; se omitida, é gerada automaticamente em memória na inicialização.
 - `RABBITMQ_URL` (opcional): URL AMQP do broker (ex.: `amqp://guest:guest@rabbitmq:5672`). Definida pelo Compose; vazia/local sem configurar, o barramento é em processo (`InMemoryBus`).
+- `TRACING_ENABLED` (padrão `false` fora do Compose; `true` no Compose): habilita o envio de spans ao Jaeger via OTLP/HTTP com `fetch`, sem SDK.
+- `OTEL_EXPORTER_OTLP_ENDPOINT` (padrão `http://127.0.0.1:4318`; `http://jaeger:4318` no Compose): endpoint do coletor. Logs e spans compartilham o mesmo `correlationId`.
 
 ### Scripts úteis
 
@@ -100,6 +103,16 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 Os E2E cobrem: primeiro acesso e login, sessão sobrevive a recarregar a página (regressão corrigida), pedido do aluno com código de retirada, compensação por indisponibilidade do Pagamento, avanço de status na cozinha, retirada duplicada e replay do read model.
 
 > **Correção de bug:** a sessão agora fica no `sessionStorage` e é restaurada via `/api/auth/me` no carregamento. Além disso, o Vite não recarrega a página quando arquivos de servidor/testes/documentação são editados — isso evitava o "refresh constante" que impedia o login durante o desenvolvimento.
+
+### Resiliência e observabilidade (D7 / ADR-011)
+
+- `GET /health/live` — liveness do processo (não consulta dependências).
+- `GET /health/ready` — readiness por contexto (`pedido`, `pagamento`, `preparo`): devolve `503` se algum contexto estiver degradado, incluindo falha simulada de Pagamento ou circuito aberto. `GET /api/health` segue compatível.
+- Logs JSON no stdout com `service`, `level`, `correlationId`, `orderId` (além de `traceId`/`spanId` quando disponíveis). Toda requisição responde com o header `x-correlation-id`; eventos de domínio e degradações do BFF usam o mesmo identificador.
+- Chamadas ao Pagamento têm timeout de 2 s, até 3 tentativas com backoff+jitter **apenas em falha transitória** e circuit breaker que abre após 5 falhas consecutivas, fica aberto por 30 s e permite uma chamada em meio-aberto. O `paymentAttemptId` estável garante que retry não duplica cobrança.
+- Com Pagamento indisponível, a SAGA compensa (libera reserva e cancela comanda) e o BFF responde `200` com `degradado: true` e `aviso`, nunca `500`.
+- Para ver o trace de uma saga completa, faça um pedido e abra `http://localhost:16686`, selecionando o serviço `ru-digital`; os spans `saga.fazer-pedido` e `pagamento.cobrarPedido` compartilham o `traceId` da requisição.
+- Roteiro de caos e verificação manual: [`docs/caos/roteiro.md`](docs/caos/roteiro.md).
 
 ### Testes de integração com PostgreSQL
 
@@ -129,15 +142,16 @@ Endpoints adicionais:
 - `src/server/contexts/` — contextos delimitados `pedido`, `pagamento` e `preparo`.
 - `src/server/saga/fazerPedidoSaga.ts` — orquestrador SAGA com compensação.
 - `src/server/auth/authContext.ts` — gestão de contas, hashes `scrypt` e sessões `HMAC-SHA256`.
-- `src/server/db/` — carregamento de padrões de ambiente e pools isolados do PostgreSQL.
+- `src/server/db/` — padrões de ambiente, pools isolados do PostgreSQL, resiliência (`resiliencia.ts`) e observabilidade (`observabilidade.ts`).
+- `src/server/readmodel/bff.ts` — consultas agregadas com degradação controlada (D7).
 - `src/components/` — interfaces separadas por perfil (`LoginView`, `CardapioPedidoView`, `CarteiraView`, `PreparoView`, `PedidoCozinhaDetalhesView`, `GestaoSagaView`, `SagaTracePanel`, `FeedbackBanner`).
-- `docker-compose.yml` e `Dockerfile` — orquestração dos 3 bancos PostgreSQL e do servidor web.
+- `docker-compose.yml` e `Dockerfile` — orquestração dos 3 bancos PostgreSQL, RabbitMQ, Jaeger e do servidor web.
 
 ## Documentação
 
 - [`docs/visao-produto.md`](docs/visao-produto.md) — problema, público-alvo e transação distribuída
 - [`docs/equipe.md`](docs/equipe.md) — integrantes e organização do time
-- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 009)
+- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 011)
 - [`docs/dominio/`](docs/dominio/) — Event Storming e diagramas C4 (níveis 1 e 2)
 - [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
 - [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários

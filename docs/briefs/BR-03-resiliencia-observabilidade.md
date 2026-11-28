@@ -28,5 +28,22 @@ CRITÉRIOS DE ACEITE:
 
 VALIDAÇÃO: `npm run lint && npm test && npm run test:pg && npm run test:e2e && docker compose up --build`; executar `docs/caos/roteiro.md`. `test:pg` requer as três `DATABASE_URL_*`. Serviços externos simulados.
 
-STATUS: Aprovado — aguardando início (após integração de BR-01)
-REGISTRO DE EXECUÇÃO: preencher ao iniciar (branch/worktree) e ao terminar (arquivos, comandos, resultados, pendências). Usar `Implementada — aguardando revisão/integração` até revisão/merge.
+STATUS: Implementada — aguardando revisão/integração
+REGISTRO DE EXECUÇÃO:
+- Início (28/11/2026): branch `work/br-03-resiliencia-observabilidade`, worktree `/tmp/opencode/ru-digital-br-03`, criada da base aprovada `feat/requisitos-ru-digital` (ae79214, com BR-01 integrado).
+- TDD: testes novos escritos antes da implementação e vistos vermelhos (módulos/helpers ausentes); implementação mínima até o verde. Nenhuma dependência adicionada (`package.json` intacto); `npm install` gerou `package-lock.json` que foi removido do worktree.
+- Arquivos alterados/adicionados:
+  - `server.ts` (middleware de observabilidade, `/health/live`, `/health/ready`, rotas BFF degradadas; `/api/health` inalterado no contrato).
+  - `src/server/db/resiliencia.ts` (novo: `withTimeout`, `retry` com backoff+jitter, `CircuitBreaker` 5 falhas/30 s/1 sonda) e `src/server/db/observabilidade.ts` (novo: logs JSON com `service/level/correlationId/orderId`, `AsyncLocalStorage`, spans OTLP/HTTP via `fetch`).
+  - `src/server/db/pools.ts` (compositores de resposta vivo/pronto por contexto), `src/server/readmodel/readModel.ts` (log de eventos de domínio), `src/server/readmodel/bff.ts` (novo: leitura com degradação), `src/server/saga/fazerPedidoSaga.ts` (circuito do Pagamento, timeout+retry idempotente, spans e correlação).
+  - Testes novos: `src/server/__tests__/{resiliencia,observabilidade,health,bff-degradado,saga-resiliencia,tracing}.test.ts`; `e2e/sistema.spec.ts` (health + BFF degradado via API).
+  - `docker-compose.yml` (Jaeger all-in-one 1.60, OTLP 4318/UI 16686, `TRACING_ENABLED`/endpoint no `web`), `.env.example`, `README.md`, `docs/caos/roteiro.md` (novo).
+- Comandos e resultados (28/11/2026):
+  - `npm run lint` — OK (`tsc --noEmit` sem erros).
+  - `npm test` — 15 arquivos, 64 testes passaram; 5 arquivos/9 testes PostgreSQL seguem ignorados sem `DATABASE_URL_*` (suíte anterior: 43 passaram).
+  - `npm run test:pg` com as três `DATABASE_URL_*` — 9/9 passaram.
+  - `npm run test:e2e` — 5/5 passaram, inclusive o novo teste de health checks e BFF degradado; suíte anterior permaneceu verde.
+  - `docker compose up --build` — validado com override temporário FORA do worktree (`/tmp/opencode/br03-compose-override.yml`, nomes/portas/volumes isolados) para não tocar nos PostgreSQL pré-existentes: build da imagem e subida dos 6 serviços OK; override e containers temporários removidos ao final.
+  - Roteiro (`docs/caos/roteiro.md`) executado: `/health/live` 200, `/health/ready` 200 (após simulação, 503 com apenas `pagamento` degradado), `/api/health` compatível; saga com Pagamento indisponível compensou; BFF respondeu 200 com `degradado: true` e `aviso`; circuito abriu após 5 falhas e suprimiu a 6ª chamada; logs JSON com os quatro campos obrigatórios; trace `397f2ec…` no Jaeger contém `http POST /api/saga/fazer-pedido` → `saga.fazer-pedido` → `pagamento.cobrarPedido` com o mesmo `traceId` e `correlation.id = SAGA-0104`.
+- Decisões tomadas (dentro do ADR-011): o retry é aplicado apenas à cobrança (chave de idempotência estável por execução da SAGA) e a leituras do BFF; falhas de negócio (saldo insuficiente) não são retentadas nem contabilizadas no circuito; o circuito conta uma falha por chamada lógica (após esgotar o retry); spans são enviados em lote best-effort por `fetch`, sem SDK.
+- Limitações/pendências: sem revisão manual e sem merge (a cargo do orquestrador); limiares de 2 s/5 falhas/30 s seguem o ADR e não foram calibrados com carga real; com `TRACING_ENABLED=true`, se o coletor estiver fora o envio é silenciosamente descartado (nenhum retry de telemetria); nenhuma alteração de regras de idempotência/ledger/reserva/retirada; BR-01 intacto e nenhum broker exigido nos testes unitários.

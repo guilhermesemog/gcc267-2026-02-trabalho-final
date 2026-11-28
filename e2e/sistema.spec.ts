@@ -131,4 +131,55 @@ test.describe.serial('RU Digital — fluxo ponta a ponta', () => {
     expect(replay.ok()).toBeTruthy();
     expect(((await replay.json()) as { eventosProcessados: number }).eventosProcessados).toBeGreaterThan(0);
   });
+
+  test('health checks separados e BFF degradado sem 500 com Pagamento indisponível', async ({
+    request,
+  }) => {
+    const vivo = await request.get('/health/live');
+    expect(vivo.status()).toBe(200);
+    expect((await vivo.json()) as { status: string }).toMatchObject({ status: 'ok' });
+
+    const pronto = await request.get('/health/ready');
+    expect(pronto.status()).toBe(200);
+    const prontoJson = (await pronto.json()) as {
+      contexts: Record<string, { status: string }>;
+    };
+    for (const contexto of ['pedido', 'pagamento', 'preparo']) {
+      expect(prontoJson.contexts[contexto].status).toBe('up');
+    }
+
+    // Compatibilidade: /api/health continua respondendo como antes.
+    expect((await request.get('/api/health')).ok()).toBeTruthy();
+
+    const gestorToken = await tokenApi(request, GESTOR);
+    const headersGestor = { Authorization: `Bearer ${gestorToken}` };
+    await request.post('/api/pagamento/simulacao-falha', {
+      headers: headersGestor,
+      data: { indisponivel: true },
+    });
+
+    try {
+      const degradado = await request.get('/health/ready');
+      expect(degradado.status()).toBe(503);
+      const degradadoJson = (await degradado.json()) as {
+        contexts: Record<string, { status: string }>;
+      };
+      expect(degradadoJson.contexts.pagamento.status).toBe('degraded');
+      expect(degradadoJson.contexts.pedido.status).toBe('up');
+
+      const alunoToken = await tokenApi(request, ALUNO);
+      const bff = await request.get('/api/bff/meus-pedidos', {
+        headers: { Authorization: `Bearer ${alunoToken}` },
+      });
+      expect(bff.status()).toBe(200);
+      expect((await bff.json()) as { degradado: boolean; pedidos: unknown[] }).toMatchObject({
+        degradado: true,
+      });
+    } finally {
+      await request.post('/api/pagamento/simulacao-falha', {
+        headers: headersGestor,
+        data: { indisponivel: false },
+      });
+    }
+  });
 });

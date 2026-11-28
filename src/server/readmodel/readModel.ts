@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
+import { registrarLogEvento } from '../db/observabilidade';
 import { getContextPool } from '../db/pools';
 import type { EventoDominio, EventoInput } from './eventos';
 import { SQL_CRIAR_PROCESSED_MESSAGES } from './consumidor';
@@ -114,6 +115,12 @@ export async function publicarEvento(input: EventoInput, client?: PoolClient): P
     payload: input.payload,
   };
 
+  registrarLogEvento({
+    eventType: evento.eventType,
+    correlationId: evento.correlationId,
+    aggregateId: evento.aggregateId,
+    context: evento.context,
+  });
   await gravarEventoNaOutbox(evento, client);
   if (!client) {
     await drenarOutbox();

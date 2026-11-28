@@ -1,10 +1,98 @@
 import { Pool } from 'pg';
-import { EtapaSaga, ExecucaoSaga } from '../../types/ru';
+import { EtapaSaga, ExecucaoSaga, ResultadoCobranca } from '../../types/ru';
 import { pagamentoContext } from '../contexts/pagamento';
 import { pedidoContext } from '../contexts/pedido';
 import { preparoContext } from '../contexts/preparo';
+import {
+  definirCorrelationId,
+  definirOrderId,
+  executarComContexto,
+  finalizarSpan,
+  flushSpans,
+  iniciarSpan,
+  log,
+  obterContexto,
+} from '../db/observabilidade';
 import { getContextPool, waitForPoolReady } from '../db/pools';
+import {
+  CircuitBreaker,
+  ErroTransiente,
+  retry,
+  withTimeout,
+  TIMEOUT_PADRAO_MS,
+} from '../db/resiliencia';
 import { publicarEvento } from '../readmodel/readModel';
+
+/**
+ * D7/ADR-011: circuit breaker do Pagamento (5 falhas consecutivas / 30 s / 1 sonda).
+ * Compartilhado com /health/ready e com o BFF para sinalizar degradação.
+ */
+export const circuitoPagamento = new CircuitBreaker({ nome: 'pagamento' });
+
+/**
+ * Cobrança com timeout + retry somente em falha transitória e circuit breaker.
+ * O `paymentAttemptId` é estável por execução da SAGA: a chave de idempotência
+ * do Pagamento garante que nenhuma tentativa duplique o débito.
+ */
+async function cobrarComResiliencia(input: {
+  usuarioId: string;
+  codigoPedido: string;
+  paymentAttemptId: string;
+  valor: number;
+  correlationId: string;
+}): Promise<ResultadoCobranca> {
+  const span = iniciarSpan('pagamento.cobrarPedido');
+  definirOrderId(input.codigoPedido);
+  try {
+    return await circuitoPagamento.executar(() =>
+      retry(
+        () =>
+          withTimeout(
+            () => pagamentoContext.cobrarPedido(input),
+            TIMEOUT_PADRAO_MS,
+            'pagamento.cobrarPedido'
+          ).then((resultado) => {
+            if (!resultado.ok && resultado.codigoErro === 'SERVICO_INDISPONIVEL') {
+              throw new ErroTransiente(resultado.motivo || 'Pagamento indisponível.');
+            }
+            return resultado;
+          }),
+        { tentativas: 3, atrasoBaseMs: 50 }
+      )
+    );
+  } catch (err) {
+    const motivo = err instanceof Error ? err.message : 'Pagamento indisponível.';
+    log('warn', 'pagamento.circuito', { motivo });
+    return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
+  } finally {
+    await finalizarSpan(span);
+  }
+}
+
+/** Span raiz da SAGA: o traceId vem do middleware HTTP quando executada via API. */
+export async function executarFazerPedidoSaga(input: {
+  usuarioId: string;
+  itens: Array<{ refeicaoId: string; quantidade: number }>;
+  observacao?: string;
+  turnoId?: string;
+}) {
+  const contextoAtual = obterContexto();
+  return executarComContexto(
+    {
+      correlationId: contextoAtual?.correlationId || 'SAGA-PENDENTE',
+      orderId: contextoAtual?.orderId,
+    },
+    async () => {
+      const span = iniciarSpan('saga.fazer-pedido');
+      try {
+        return await executarFazerPedidoSagaInterno(input);
+      } finally {
+        await finalizarSpan(span);
+        void flushSpans();
+      }
+    }
+  );
+}
 
 const seedExecucoes: ExecucaoSaga[] = [
   {
@@ -271,7 +359,7 @@ async function registrarExecucao(execucao: ExecucaoSaga): Promise<void> {
   await salvarExecucaoNoBanco(pool, execucao);
 }
 
-export async function executarFazerPedidoSaga(input: {
+async function executarFazerPedidoSagaInterno(input: {
   usuarioId: string;
   itens: Array<{ refeicaoId: string; quantidade: number }>;
   observacao?: string;
@@ -287,6 +375,7 @@ export async function executarFazerPedidoSaga(input: {
 
   const { itens, total } = await pedidoContext.montarItensComanda(input.itens);
   const correlationId = await gerarCorrelationId();
+  definirCorrelationId(correlationId);
   const etapas: EtapaSaga[] = [];
   const valorFormatado = total.toFixed(2).replace('.', ',');
 
@@ -299,6 +388,7 @@ export async function executarFazerPedidoSaga(input: {
     observacao: input.observacao,
     correlationId,
   });
+  definirOrderId(comandaPendente.codigo);
   etapas.push({
     ordem: 1,
     contexto: 'Pedido',
@@ -403,7 +493,7 @@ export async function executarFazerPedidoSaga(input: {
   });
 
   // Passo 3: Pagamento debita a carteira; a tentativa é estável dentro da execução.
-  const cobranca = await pagamentoContext.cobrarPedido({
+  const cobranca = await cobrarComResiliencia({
     usuarioId: perfil.id,
     codigoPedido: comandaPendente.codigo,
     paymentAttemptId: correlationId,
