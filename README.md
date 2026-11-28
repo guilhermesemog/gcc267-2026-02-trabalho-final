@@ -54,9 +54,16 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
 
 ### Opção 1: Sistema completo com Docker Compose (recomendado)
 
+Pré-condição: Docker com o plugin Compose v2. Da raiz do repositório:
+
 ```bash
-docker compose up
+docker compose up --build
 ```
+
+O `--build` garante que as três imagens web sejam reconstruídas a partir do `Dockerfile` local
+(use `docker compose up` nas subidas seguintes, se nada no código tiver mudado). Para derrubar
+tudo mantendo os volumes dos bancos: `docker compose down`; para incluir os volumes:
+`docker compose down -v` (apaga os dados locais).
 
 Todos os serviços já possuem valores padrão configurados no `docker-compose.yml` para subir os três serviços web (um por perfil) e os três bancos PostgreSQL sem configuração manual prévia:
 
@@ -69,6 +76,40 @@ Todos os serviços já possuem valores padrão configurados no `docker-compose.y
 - **PostgreSQL `preparo`** (`preparo_db`, usuário `ru_preparo`): porta `5435`
 - **RabbitMQ** (`guest`/`guest`): AMQP na porta `5672` e painel de gestão em `http://localhost:15672`
 - **Jaeger all-in-one**: coletor OTLP/HTTP na porta `4318` e UI em `http://localhost:16686`
+
+#### Override de portas
+
+Todas as portas publicadas são variáveis do Compose (valores padrão entre parênteses). Para
+subir em outras portas, exporte as variáveis na mesma linha do comando ou copie `.env.example`
+para `.env` e ajuste lá (o `.env` é ignorado pelo Git; **nunca versionar credenciais**):
+
+```bash
+PORT=4100 PORT_PAGAMENTO=4101 PORT_PREPARO=4102 \
+PEDIDO_DB_PORT=15433 PAGAMENTO_DB_PORT=15434 PREPARO_DB_PORT=15435 \
+RABBITMQ_PORT=15672 RABBITMQ_MANAGEMENT_PORT=15673 \
+JAEGER_UI_PORT=16687 JAEGER_OTLP_HTTP_PORT=4319 \
+docker compose up --build
+```
+
+Variáveis disponíveis: `PORT` (3000), `PORT_PAGAMENTO` (3001), `PORT_PREPARO` (3002),
+`PEDIDO_DB_PORT` (5433), `PAGAMENTO_DB_PORT` (5434), `PREPARO_DB_PORT` (5435),
+`RABBITMQ_PORT` (5672), `RABBITMQ_MANAGEMENT_PORT` (15672), `JAEGER_UI_PORT` (16686) e
+`JAEGER_OTLP_HTTP_PORT` (4318). Internamente os contêineres continuam nas portas 3000/5432;
+somente a publicação no host muda.
+
+#### Health checks e verificação da subida
+
+O Compose espera os bancos e o RabbitMQ ficarem saudáveis antes de iniciar os serviços web, e
+cada contêiner web tem seu próprio healthcheck (`/api/health`). Para conferir:
+
+```bash
+docker compose ps                                  # todos os serviços "healthy"
+curl -fsS http://127.0.0.1:3000/health/live        # liveness (não consulta dependências)
+curl -fsS http://127.0.0.1:3000/health/ready       # readiness por contexto; 503 se degradado
+curl -fsS http://127.0.0.1:3000/api/health         # contrato legado (compatibilidade)
+curl -fsS http://127.0.0.1:3001/health/ready       # perfil pagamento
+curl -fsS http://127.0.0.1:3002/health/ready       # perfil preparo
+```
 
 Na primeira execução, o servidor cria automaticamente os schemas/tabelas e insere o cardápio, contas iniciais, carteiras, pedidos e execuções SAGA de exemplo.
 
@@ -87,6 +128,7 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 
 - `SERVICE_ROLE` seleciona o perfil do processo: `nucleo` (padrão em desenvolvimento), `pagamento` ou `preparo`. Valores desconhecidos impedem a subida. Por compatibilidade com as suítes atuais, `nucleo` é o **monólito completo** (todas as rotas, incluindo BFF e SAGA) e serve a interface web; os perfis `pagamento` e `preparo` expõem **somente as rotas do seu contexto** e os health checks. Rotas `/api/*` de outros contextos retornam `404` JSON, inclusive em produção.
 - Para desenvolvimento local há entry points explícitos: `npx tsx services/nucleo.ts`, `npx tsx services/pagamento.ts` e `npx tsx services/preparo.ts` (use `PORT=3001`/`PORT=3002` para os dois últimos). No Compose, o perfil é escolhido por `SERVICE_ROLE` em cada serviço web.
+- Para subir somente um perfil com suas dependências: `docker compose up --build web-nucleo`, `docker compose up --build web-pagamento` ou `docker compose up --build web-preparo`. Cada contêiner expõe apenas as rotas do seu contexto (além dos health checks); as rotas `/api/*` dos demais contextos respondem `404` JSON.
 - Contratos OpenAPI 3 em JSON: [`contracts/nucleo.json`](contracts/nucleo.json), [`contracts/pagamento.json`](contracts/pagamento.json), [`contracts/preparo.json`](contracts/preparo.json) e [`contracts/bff.json`](contracts/bff.json). São lidos com `JSON.parse` (nenhuma dependência nova) e validados por `src/server/__tests__/contratos-perfis.test.ts`, que sobe os três perfis em portas efêmeras e compara status/campos das respostas reais obtidas com `fetch` contra o contrato.
 - A autenticação é servida pelo núcleo; os demais perfis validam o mesmo token. Por isso os três contêineres devem compartilhar `SESSION_SECRET` e o PostgreSQL do contexto `pedido` (o Compose já define um valor de desenvolvimento). Em produção, configure um segredo forte.
 - **Limitação (ADR-014):** os contextos permanecem carregados em todos os processos e a comunicação entre eles continua **em processo**. "Implantável sozinho" significa container independente, com rotas e configuração próprias — **não** isolamento total de dados ou extração HTTP dos contextos. A extração HTTP exigiria cliente, serialização e revisão das compensações da SAGA.
@@ -108,6 +150,7 @@ Acesse `http://localhost:3000`. Sem variáveis de banco configuradas, o servidor
 - `npm run build` — gera o build de produção do frontend em `dist/`.
 - `npm start` — inicia o servidor em modo produção servindo `dist/`.
 - `npm test` — suíte de testes (caracterização + contratos/perfis com `fetch` + idempotência/ledger + reservas + mensageria/outbox com broker simulado; os testes de PostgreSQL ficam ignorados sem as variáveis de banco).
+- `npm run test:coverage` — mesma suíte com `@vitest/coverage-v8`, relatório em `coverage/` (texto, HTML e LCOV) e gate de **70%** em `src/server/contexts/**` e `src/server/saga/**` (ADR-016/RNF-08). Os adaptadores PostgreSQL são exercitados com pool simulado, então o comando não depende de banco, rede ou credenciais.
 - `npm run test:pg` — testes de integração contra os PostgreSQL do Compose (executados em série para evitar corrida de DDL). Requer `DATABASE_URL_PEDIDO`, `DATABASE_URL_PAGAMENTO` e `DATABASE_URL_PREPARO`.
 - `npm run test:e2e` — testes ponta a ponta no navegador (Playwright). Sobem automaticamente uma instância própria em `http://127.0.0.1:3100`, sem interferir na instância de desenvolvimento da porta 3000.
 
@@ -124,6 +167,14 @@ Os E2E cobrem: primeiro acesso e login, sessão sobrevive a recarregar a página
 - Com Pagamento indisponível, a SAGA compensa (libera reserva e cancela comanda) e o BFF responde `200` com `degradado: true` e `aviso`, nunca `500`.
 - Para ver o trace de uma saga completa, faça um pedido e abra `http://localhost:16686`, selecionando o serviço `ru-digital`; os spans `saga.fazer-pedido` e `pagamento.cobrarPedido` compartilham o `traceId` da requisição.
 - Roteiro de caos e verificação manual: [`docs/caos/roteiro.md`](docs/caos/roteiro.md).
+
+#### Roteiro do caos (resumo operacional)
+
+1. Suba com `docker compose up --build` e confirme `curl -fsS http://127.0.0.1:3000/health/ready`.
+2. No painel de **Gestão → Comandas & SAGA**, acione *Simular indisponibilidade* (ou use o `curl` do roteiro completo com um token de gestor). Serviços externos são simulados: nenhuma credencial real é usada.
+3. Como aluno, faça um pedido: a SAGA compensa (reserva liberada + comanda cancelada), o BFF responde `200` com `degradado: true` e `/health/ready` passa a `503` para `pagamento`.
+4. Observe os logs estruturados (`correlationId`/`orderId`), o header `x-correlation-id` e o trace `saga.fazer-pedido` no Jaeger (`http://localhost:16686`).
+5. Restaure a simulação pelo painel (ou `{"indisponivel":false}`) e confirme `/health/ready` de volta a `200`. O passo a passo com comandos e resultados esperados está em [`docs/caos/roteiro.md`](docs/caos/roteiro.md).
 
 ### Testes de integração com PostgreSQL
 
@@ -156,6 +207,22 @@ Endpoints adicionais:
 - `POST /api/saga/fazer-pedido` aceita `data` e `refeicao` opcionais para escolher o cardápio que precifica os itens; sem eles, usa o cardápio do dia ou o da data/refeição do `turnoId`.
 - A categoria do comensal é derivada do `vinculo` (case-insensitive): `Discente` → `ALUNO`, `Docente`/`Técnico` → `SERVIDOR`, demais → `VISITANTE`. O Pedido calcula o valor e envia apenas o total ao Pagamento.
 - Sem preço para a categoria, item fora da data/refeição ou item indisponível, o pedido é recusado (`PRECO_NAO_CADASTRADO`, `ITEM_FORA_DO_CARDAPIO`, `ITEM_INDISPONIVEL`) antes de criar comanda, reservar porção ou cobrar.
+
+## Qualidade, segredos e deploy (D8)
+
+O badge no topo aponta para o workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+Em cada push/PR para `main` a CI executa, na ordem: verificação da documentação obrigatória,
+`npm run lint`, `npm test`, `npm run test:coverage` (gate de 70% nas regras de domínio, com
+relatório publicado como artefato), `npm run test:pg` (três PostgreSQL isolados), `npm run build`
+e `npm run test:e2e` (Playwright na porta 3100). Um job independente roda o **gitleaks** via
+GitHub Action oficial para detectar segredos versionados.
+
+O job do **SonarCloud** é opcional: ele só executa a análise quando os GitHub Secrets
+`SONAR_TOKEN` e `SONAR_ORGANIZATION` estão configurados; sem eles, emite um aviso e é ignorado.
+Nenhum token, `.env` ou credencial é versionado — a ativação depende de decisão humana
+([ADR-016](docs/adr/0016-qualidade-ci-e-deploy.md)). O deploy em provedor externo também fica
+pendente de escolha de conta/provedor; a forma reproduzível de operar o sistema hoje é o
+`docker compose up --build` documentado acima.
 
 ## Estrutura do projeto
 

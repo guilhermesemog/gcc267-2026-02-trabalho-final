@@ -41,3 +41,17 @@ Adotar:
 - A meta de cobertura é verificável localmente e na CI, com evidência numérica.
 - Nenhuma conta/cloud é criada sem aprovação; o checklist de deploy externo permanece como
   pendência explícita, não como falsa conformidade.
+
+## Registro de execução (BR-08, 28/11/2026)
+
+- `@vitest/coverage-v8@^3.2.7` adicionado como única devDependency nova; script `test:coverage`
+  com `provider: 'v8'`, relatórios `text`/`html`/`lcov` e gate de 70% (linhas, funções, branches
+  e statements) por glob em `src/server/contexts/**` e `src/server/saga/**`.
+- Medição inicial: 45,61% de linhas em `contexts` — abaixo da meta. Foram escritos testes
+  adicionais com pool PostgreSQL simulado (`src/server/__tests__/cobertura-adaptadores-pg.test.ts`);
+  a meta permaneceu em 70% e a medição final ficou acima dela (ver brief BR-08).
+- CI: etapa de cobertura com publicação do relatório como artefato, job `segredos` com
+  `gitleaks/gitleaks-action@v2` e job `sonar` condicionado a `SONAR_TOKEN`/`SONAR_ORGANIZATION`
+  (aviso e skip quando ausentes). Segredos referenciados apenas via GitHub Secrets.
+- README: `docker compose up --build`, override de portas, health checks, perfis e roteiro do
+  caos documentados; badge da CI mantido. Deploy externo continua pendente de decisão humana.

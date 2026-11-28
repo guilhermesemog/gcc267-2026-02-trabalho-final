@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   validacao:
-    name: lint · unit · postgres · build · e2e
+    name: lint · unit · cobertura · postgres · build · e2e
     runs-on: ubuntu-latest
 
     services:
@@ -76,6 +76,18 @@ jobs:
       - name: Testes unitários e de caracterização
         run: npm test
 
+      - name: Cobertura das regras de domínio (mínimo 70%)
+        # ADR-016 / RNF-08: gate em src/server/contexts/** e src/server/saga/**.
+        run: npm run test:coverage
+
+      - name: Publicar relatório de cobertura
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cobertura-dominio
+          path: coverage/
+          if-no-files-found: ignore
+
       - name: Testes de integração com PostgreSQL
         env:
           DATABASE_URL_PEDIDO: postgresql://ru_pedido:ru_pedido_dev@127.0.0.1:5433/pedido_db
@@ -91,3 +103,62 @@ jobs:
 
       - name: Testes ponta a ponta
         run: npm run test:e2e
+
+  segredos:
+    name: gitleaks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Varredura de segredos
+        # ADR-016: GitHub Action oficial; nenhum segredo é versionado no repositório.
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Necessário apenas para organizações/repositórios privados (decisão humana).
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  sonar:
+    name: SonarCloud (opcional, depende de secrets)
+    runs-on: ubuntu-latest
+    needs: validacao
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORGANIZATION: ${{ secrets.SONAR_ORGANIZATION }}
+
+    steps:
+      - name: Aviso quando os secrets não estão configurados
+        # `secrets` não é utilizável em `if` de job; o env do job habilita o teste nos passos.
+        if: env.SONAR_TOKEN == '' || env.SONAR_ORGANIZATION == ''
+        run: echo "::warning::SONAR_TOKEN e/ou SONAR_ORGANIZATION ausentes; análise SonarCloud ignorada. Configure os GitHub Secrets para ativar."
+
+      - name: Checkout
+        if: env.SONAR_TOKEN != '' && env.SONAR_ORGANIZATION != ''
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Baixar relatório de cobertura
+        if: env.SONAR_TOKEN != '' && env.SONAR_ORGANIZATION != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: cobertura-dominio
+          path: coverage/
+
+      - name: Análise SonarCloud
+        if: env.SONAR_TOKEN != '' && env.SONAR_ORGANIZATION != ''
+        uses: SonarSource/sonarcloud-github-action@master
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          # A chave padrão segue a convenção SonarCloud; ajustar quando o projeto for criado.
+          args: >
+            -Dsonar.organization=${{ env.SONAR_ORGANIZATION }}
+            -Dsonar.projectKey=${{ github.repository_owner }}_${{ github.event.repository.name }}
+            -Dsonar.sources=src
+            -Dsonar.tests=src/server/__tests__,e2e
+            -Dsonar.javascript.lcov.reportPaths=coverage/lcov.info
