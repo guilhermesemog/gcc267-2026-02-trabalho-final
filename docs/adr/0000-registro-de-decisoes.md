@@ -36,5 +36,6 @@ Adotar o domínio **Restaurante Universitário**, com os contextos Pedido/Cardá
 | [0009](0009-sessao-e-hmr.md) | Sessão no sessionStorage e HMR isolado | Aceita |
 | [0010](0010-mensageria-outbox.md) | RabbitMQ, Outbox e entrega *at-least-once* | Aceita |
 | [0011](0011-resiliencia-observabilidade.md) | Resiliência e observabilidade (versão leve) | Aceita |
+| [0012](0012-cardapio-data-categoria.md) | Cardápio por data/refeição e preço por categoria | Aceita |
 
-Decisão pendente: política de preço por categoria (ADR-012), a registrar antes do BR-02. Worktrees e branches são provisionados conforme o brief primário [BR-00](../briefs/BR-00-orquestracao-worktrees.md).
+Worktrees e branches são provisionados conforme o brief primário [BR-00](../briefs/BR-00-orquestracao-worktrees.md).
