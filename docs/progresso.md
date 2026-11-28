@@ -32,7 +32,7 @@ ADR-017 (aliases, sem quebrar rotas legadas), ADR-018 (extração HTTP com `PAGA
 | N3 | ✅ BR-11 | Extração do serviço de Pagamento (integrado em `eea365a`) |
 | N4 | ✅ BR-12 | Extração do serviço de Preparo (integrado em `6c6a6d3`) |
 | N5 | ✅ BR-13 | `opossum` no BFF (integrado em `3e78e8b`) |
-| N6 | BR-14 | Roteiro de vídeo e README reprodutível |
+| N6 | ✅ BR-14 | Roteiro de vídeo e README reprodutível (integrado em `c84b6c0`) |
 
 As seções seguintes registram o estado da implementação anterior; a fila ativa é N1-N6 (BR-09 a BR-14).
 
@@ -154,4 +154,4 @@ As seções seguintes registram o estado da implementação anterior; a fila ati
 
 ## 6. Estado final da rodada
 
-Os oito briefs da rodada anterior estão implementados, revisados, integrados e publicados no fork (registro histórico). A marcação de `Concluída` e o merge no upstream dependem da **revisão humana**. RF-06, RF-11..14, RF-23, SonarCloud e deploy externo ficam **fora de escopo** pela spec reduzida; o trabalho ativo é o plano N1-N6 da Seção 0.
+Os seis briefs do plano da spec reduzida (BR-09 a BR-14) estão implementados, revisados, integrados e publicados no fork; todos os worktrees/branches de tarefa foram limpos por briefs primários próprios (`BR-00o` a `BR-00z`). O registro anterior, da especificação ampliada, permanece como histórico. A marcação de `Concluída` e o merge no upstream dependem da **revisão humana**. Fora de escopo pela spec reduzida: RF-06/RF-11..14/RF-23, SonarCloud ativo e deploy em nuvem. A gravação do vídeo e a execução manual dos comandos com Docker dependem da equipe.
