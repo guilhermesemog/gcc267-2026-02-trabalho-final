@@ -1,5 +1,6 @@
 import { Express } from 'express';
 import { isModoFalhaGateway } from '../../types/ru';
+import { obterPerfilHttp, urlPagamento } from '../clients/pagamento';
 import { authContext } from '../auth/authContext';
 import { pagamentoContext } from '../contexts/pagamento';
 import { executarComContextoPedido } from '../contexts/pedido';
@@ -57,7 +58,9 @@ export function registrarAliasesSpecMinima(app: Express): void {
   app.post('/pedidos', async (req, res) => {
     try {
       const comensalId = await resolverComensal(req);
-      const perfil = await pagamentoContext.obterPerfil(comensalId);
+      const perfil = urlPagamento()
+        ? await obterPerfilHttp(comensalId)
+        : await pagamentoContext.obterPerfil(comensalId);
       if (!perfil) {
         return res.status(404).json({
           error: `Comensal ${comensalId} não encontrado.`,

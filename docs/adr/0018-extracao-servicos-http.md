@@ -39,3 +39,21 @@ Adotar a opção 1:
   breaker (ADR-019).
 - Nenhum dado é compartilhado entre bancos; os eventos continuam sendo a única integração
   assíncrona.
+
+## Registro de implementação (BR-11 — 28/11/2026)
+
+Implementado somente o Pagamento (o Preparo fica para task posterior):
+
+- `src/server/clients/pagamento.ts`: cliente HTTP com `PAGAMENTO_URL`, `PAGAMENTO_TIMEOUT_MS`,
+  `paymentAttemptId` inalterado e `X-Correlation-Id` propagado; sem a URL chama o contexto local.
+- `src/server/routes/pagamento.ts`: API interna `POST /internal/pagamento/cobrar`,
+  `POST /internal/pagamento/estornar` e `GET /internal/pagamento/perfil/:usuarioId`, descrita em
+  `contracts/pagamento.json`. Nenhuma regra de domínio foi reescrita: as rotas delegam ao
+  `pagamentoContext`.
+- `src/server/saga/fazerPedidoSaga.ts` e `src/server/routes/specMinima.ts`: perfil, cobrança e
+  estorno da SAGA passam pelo cliente quando a URL existe; compensações e eventos via outbox
+  permanecem os mesmos.
+- `docker-compose.yml`: `web-nucleo` aponta para `http://web-pagamento:3000` e espera o
+  healthcheck do serviço; `web-pagamento` não recebe a URL (evita chamada a si mesmo).
+- Limitação transitória registrada: os processos ainda carregam todos os contextos (ADR-014) e
+  as consultas de saúde/BFF usam a flag local, que no Compose lê o mesmo banco do Pagamento.

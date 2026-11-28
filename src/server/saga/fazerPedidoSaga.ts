@@ -7,6 +7,14 @@ import {
   ExecucaoSaga,
   ResultadoCobranca,
 } from '../../types/ru';
+import {
+  circuitoEstornoHttp,
+  circuitoPagamentoHttp,
+  cobrarPedidoHttp,
+  estornarCobrancaHttp,
+  obterPerfilHttp,
+  urlPagamento,
+} from '../clients/pagamento';
 import { pagamentoContext } from '../contexts/pagamento';
 import { pedidoContext } from '../contexts/pedido';
 import { preparoContext } from '../contexts/preparo';
@@ -28,6 +36,7 @@ import {
   retry,
   withTimeout,
   TIMEOUT_PADRAO_MS,
+  type EstadoCircuito,
 } from '../db/resiliencia';
 import { EventoInput, publicarEvento } from '../readmodel/readModel';
 import {
@@ -38,10 +47,35 @@ import {
 } from './sagaPedidoStore';
 
 /**
- * D7/ADR-011: circuit breaker do Pagamento (5 falhas consecutivas / 30 s / 1 sonda).
- * Compartilhado com /health/ready e com o BFF para sinalizar degradação.
+ * D7/ADR-011 + ADR-019: circuit breaker do Pagamento compartilhado com /health/ready
+ * e com o BFF. Sem `PAGAMENTO_URL` usa o módulo interno; com a URL, delega ao
+ * circuito `opossum` que protege as chamadas HTTP (os dois expõem a mesma API).
  */
-export const circuitoPagamento = new CircuitBreaker({ nome: 'pagamento' });
+class CircuitoPagamento {
+  private readonly local = new CircuitBreaker({ nome: 'pagamento' });
+
+  get estado(): EstadoCircuito {
+    return urlPagamento() ? circuitoPagamentoHttp.estado : this.local.estado;
+  }
+
+  get metricas() {
+    return urlPagamento() ? circuitoPagamentoHttp.metricas : this.local.metricas;
+  }
+
+  reset(): void {
+    this.local.reset();
+    circuitoPagamentoHttp.reset();
+    circuitoEstornoHttp.reset();
+  }
+
+  executar<T>(operacao: () => Promise<T> | T): Promise<T> {
+    return urlPagamento()
+      ? circuitoPagamentoHttp.executar(operacao)
+      : this.local.executar(operacao);
+  }
+}
+
+export const circuitoPagamento = new CircuitoPagamento();
 
 /** ADR-013: limite de retomadas por execução e ID determinístico dos eventos da SAGA. */
 export const MAX_RETOMADAS = 3;
@@ -71,7 +105,7 @@ async function cobrarComResiliencia(input: {
       retry(
         () =>
           withTimeout(
-            () => pagamentoContext.cobrarPedido(input),
+            () => (urlPagamento() ? cobrarPedidoHttp(input) : pagamentoContext.cobrarPedido(input)),
             TIMEOUT_PADRAO_MS,
             'pagamento.cobrarPedido'
           ).then((resultado) => {
@@ -91,6 +125,30 @@ async function cobrarComResiliencia(input: {
   } finally {
     await finalizarSpan(span);
   }
+}
+
+/**
+ * Estorno com as mesmas chaves de idempotência da cobrança. No modo HTTP usa um
+ * circuito próprio para que a compensação não seja suprimida pelo circuito da
+ * cobrança; por padrão permanece em processo (ADR-018).
+ */
+async function estornarComResiliencia(input: {
+  usuarioId: string;
+  codigoPedido: string;
+  paymentAttemptId: string;
+  valor: number;
+  correlationId: string;
+  motivo: string;
+}): Promise<number> {
+  const acao = () =>
+    urlPagamento() ? estornarCobrancaHttp(input) : pagamentoContext.estornarCobranca(input);
+  if (!urlPagamento()) return acao();
+  return circuitoEstornoHttp.executar(() =>
+    retry(
+      () => withTimeout(acao, TIMEOUT_PADRAO_MS, 'pagamento.estornarCobranca'),
+      { tentativas: 3, atrasoBaseMs: 50 }
+    )
+  );
 }
 
 /** Span raiz da SAGA: o traceId vem do middleware HTTP quando executada via API. */
@@ -493,7 +551,7 @@ async function compensar(
   await salvarCheckpoint(contexto, 'COMPENSANDO', 'compensar', motivo);
 
   if (estornar) {
-    const saldoEstornado = await pagamentoContext.estornarCobranca({
+    const saldoEstornado = await estornarComResiliencia({
       usuarioId: contexto.dados.usuarioId,
       codigoPedido: contexto.dados.comanda.codigo,
       paymentAttemptId: contexto.dados.correlationId,
@@ -776,7 +834,9 @@ async function continuarReserva(contexto: ContextoSaga) {
 }
 
 async function executarFazerPedidoSagaInterno(input: EntradaSaga) {
-  const perfil = await pagamentoContext.obterPerfil(input.usuarioId);
+  const perfil = urlPagamento()
+    ? await obterPerfilHttp(input.usuarioId)
+    : await pagamentoContext.obterPerfil(input.usuarioId);
   if (!perfil) {
     throw Object.assign(new Error('Perfil de usuário não encontrado.'), {
       status: 404,
