@@ -7,7 +7,7 @@ import { authContext } from './src/server/auth/authContext';
 import { pagamentoContext } from './src/server/contexts/pagamento';
 import { executarComContextoPedido, pedidoContext } from './src/server/contexts/pedido';
 import { preparoContext } from './src/server/contexts/preparo';
-import { middlewareObservabilidade } from './src/server/db/observabilidade';
+import { log, middlewareObservabilidade } from './src/server/db/observabilidade';
 import {
   checkDatabasesHealth,
   comporRespostaPronto,
@@ -25,6 +25,7 @@ import {
   executarFazerPedidoSaga,
   initSagaStore,
   listarExecucoesSaga,
+  retomarSagasPendentes,
 } from './src/server/saga/fazerPedidoSaga';
 import { executarCancelarPedidoSaga } from './src/server/saga/cancelarPedidoSaga';
 import { circuitoPagamento } from './src/server/saga/fazerPedidoSaga';
@@ -109,6 +110,15 @@ async function startServer() {
     preparoContext.init(),
   ]);
   await Promise.all([authContext.init(), initSagaStore(), initReadModel()]);
+
+  // ADR-013: retoma no bootstrap, mas uma falha na retomada não impede a subida.
+  try {
+    await retomarSagasPendentes();
+  } catch (err) {
+    log('warn', 'saga.retomada.bootstrap', {
+      motivo: err instanceof Error ? err.message : String(err),
+    });
+  }
 
   const app = express();
   const port = Number(process.env.PORT) || 3000;
@@ -663,6 +673,17 @@ async function startServer() {
   // --- SAGA: Fazer Pedido ---
   app.get('/api/saga/execucoes', requireAuth, requireRole('gestao'), async (_req, res) => {
     res.json({ execucoes: await listarExecucoesSaga() });
+  });
+
+  // ADR-013: retomada sob demanda; somente gestão pode acionar.
+  app.post('/api/saga/retomar', requireAuth, requireRole('gestao'), async (_req, res) => {
+    try {
+      const resumo = await retomarSagasPendentes();
+      return res.json({ ok: true, ...resumo });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Não foi possível retomar as SAGAs.';
+      return res.status(500).json({ error: msg, code: 'ERRO_RETOMADA' });
+    }
   });
 
   app.post(

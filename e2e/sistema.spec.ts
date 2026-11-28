@@ -182,4 +182,31 @@ test.describe.serial('RU Digital — fluxo ponta a ponta', () => {
       });
     }
   });
+
+  test('retomada de SAGA sob demanda exige papel de gestão', async ({ request }) => {
+    const semToken = await request.post('/api/saga/retomar');
+    expect(semToken.status()).toBe(401);
+
+    const alunoToken = await tokenApi(request, ALUNO);
+    const semPermissao = await request.post('/api/saga/retomar', {
+      headers: { Authorization: `Bearer ${alunoToken}` },
+    });
+    expect(semPermissao.status()).toBe(403);
+
+    const gestorToken = await tokenApi(request, GESTOR);
+    const retomada = await request.post('/api/saga/retomar', {
+      headers: { Authorization: `Bearer ${gestorToken}` },
+    });
+    expect(retomada.ok()).toBeTruthy();
+    const corpo = (await retomada.json()) as {
+      ok: boolean;
+      encontradas: number;
+      concluidas: number;
+      compensadas: number;
+    };
+    expect(corpo.ok).toBe(true);
+    expect(corpo.encontradas).toBeGreaterThanOrEqual(0);
+    expect(corpo.concluidas).toBeGreaterThanOrEqual(0);
+    expect(corpo.compensadas).toBeGreaterThanOrEqual(0);
+  });
 });

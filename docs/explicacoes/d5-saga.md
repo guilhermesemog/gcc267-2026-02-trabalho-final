@@ -6,4 +6,6 @@
 
 **Por quê:** orquestrada deixa o fluxo explícito e testável; reservar antes de cobrar evita debitar um pedido que a cozinha não pode atender.
 
-**Evidência:** testes forçam cada falha, inclusive com `vi.mock` para derrubar a etapa de Preparo. Falta a recuperação da SAGA após reinício do orquestrador — o histórico hoje é auditoria, não máquina retomável.
+**Recuperação (BR-05 / ADR-013):** a máquina de estados vive em `saga_pedido` no banco do Pedido (estado, passo atual, tentativas e payload), com checkpoint gravado antes de cada chamada a outro contexto. `retomarSagasPendentes()` roda no bootstrap e em `POST /api/saga/retomar` (somente gestão), no máximo 3 retomadas; reserva expirada ou tentativas esgotadas terminam em `COMPENSADA`. A reexecução usa `paymentAttemptId = correlationId` e reserva por `pedidoId`, e os eventos têm ID determinístico — não há cobrança, reserva ou evento duplicado. Circuito aberto do Pagamento deixa a saga em `AGUARDANDO` até a retomada.
+
+**Evidência:** testes forçam cada falha, inclusive com `vi.mock` para derrubar a etapa de Preparo, simulam reinício em passo intermediário (memória e PostgreSQL) e verificam RBAC da retomada via E2E.

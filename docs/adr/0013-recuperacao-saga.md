@@ -50,3 +50,19 @@ Adotar a opção 2:
   orquestrador.
 - Os limiares (3 retomadas, expiração de 10 min) são premissas explícitas, ajustáveis sem
   mudança de arquitetura.
+
+## Registro de implementação (BR-05)
+
+Implementado em `src/server/saga/fazerPedidoSaga.ts` e `src/server/saga/sagaPedidoStore.ts`, com
+DDL em `src/server/contexts/pedido.ts`, bootstrap e endpoint em `server.ts`. Detalhes operacionais
+observados na implementação:
+
+- `INICIADA` é gravada logo após a comanda; `RESERVANDO`, `COBRANDO` e `CONFIRMANDO` são gravadas
+  antes das chamadas a Preparo e Pagamento. `COMPENSANDO` antecede estorno/liberação/cancelamento.
+- A auditoria `saga.execucoes` acompanha a transição (`AGUARDANDO` → `CONCLUIDA`/`COMPENSADA` na
+  retomada) e recebe as etapas que faltavam, sem duplicar as já registradas.
+- Eventos da SAGA usam `eventId = correlationId:tipoEvento`; a outbox e `processed_messages`
+  garantem efeito único mesmo com redelivery e retomada.
+- Circuito aberto do Pagamento leva a `AGUARDANDO`; a retomada compensa se o circuito continuar
+  aberto, ou tenta a cobrança com a mesma chave se ele fechou. Reserva expirada ou 3 retomadas
+  esgotadas também terminam em `COMPENSADA`.
