@@ -13,7 +13,7 @@ CONTEXTO: `ledger` já é append-only com `CREDITO_RECARREGADO`, `DEBITO_EFETUAD
 
 OBJETIVO: fazer o saldo da carteira ser derivado dos eventos do ledger com snapshot periódico, provando a reconstrução por replay sem quebrar idempotência, extrato ou as suítes atuais.
 
-PODE ALTERAR: `src/server/contexts/pagamento.ts`, `server.ts` (endpoint de replay com RBAC), `src/types/ru.ts`, `src/server/__tests__/`, `e2e/`, `docs/adr/0015-event-sourcing-carteira.md` (registro), `docs/explicacoes/d6-*.md`, `README.md`, e o registro deste brief.
+PODE ALTERAR: `src/server/contexts/pagamento.ts`, `server.ts`, `src/server/http/app.ts` e `src/server/routes/pagamento.ts` (registro da rota de replay nos entry points de produção), `contracts/nucleo.json` e `contracts/pagamento.json` (contrato do endpoint), `services/` (se necessário), `src/types/ru.ts`, `src/server/__tests__/`, `e2e/`, `docs/adr/0015-event-sourcing-carteira.md` (registro), `docs/explicacoes/d6-*.md`, `README.md`, e o registro deste brief.
 NÃO ALTERAR: `docs/agentes/`; ADRs 0000-0014; `src/server/auth/`; regras de idempotência/ledger append-only já testadas, reserva, retirada, SAGA, cardápio, mensageria, resiliência e perfis de serviço; dependências sem ADR aprovado.
 
 DECISÕES APROVADAS: ADR-006 (idempotência/ledger), ADR-008 (escopo do Event Sourcing restrito ao ledger), ADR-015 — ledger como event store; sinais `+` para CREDITO_RECARREGADO/ESTORNO_EFETUADO e `-` para DEBITO_EFETUADO; `carteiras.saldo` + `snapshot_evento_id` como snapshot; snapshot a cada 10 eventos; `reconstruirSaldoCarteira(usuarioId)` via `POST /api/pagamento/carteira/:usuarioId/reconstruir` com RBAC `gestao`; `transacoes_carteira` permanece como projeção incremental.
@@ -24,6 +24,8 @@ CRITÉRIOS DE ACEITE:
 - Snapshot é atualizado exatamente após 10 eventos desde o último (`snapshot_evento_id` aponta para o último evento compactado); teste verifica o número de eventos lidos após o snapshot.
 - `reconstruirSaldoCarteira()` recalcula o saldo do zero pelo ledger e regrava o snapshot; teste compara saldo antes/depois do replay, inclusive no PostgreSQL.
 - `POST /api/pagamento/carteira/:usuarioId/reconstruir` exige papel `gestao` (401/403/200 testados); extrato `transacoes_carteira` permanece íntegro.
+- A rota é registrada por `registrarRotasPagamento()` e, portanto, disponível nos entry points de produção (`services/nucleo.ts` e `services/pagamento.ts`), não apenas no `server.ts` de dev/teste; o teste HTTP usa `criarApp()` (entry de produção).
+- `contracts/nucleo.json` e `contracts/pagamento.json` descrevem o endpoint de replay; `npm test` valida os contratos atualizados.
 - Nenhum `UPDATE`/`DELETE` no ledger; cobrança repetida e estorno repetido continuam idempotentes (sem novo débito/crédito).
 - `npm run lint && npm test && npm run test:pg && npm run test:e2e && npm run build` permanecem verdes em banco limpo; nenhuma suíte removida ou enfraquecida.
 
@@ -31,3 +33,5 @@ VALIDAÇÃO: `npm run lint && npm test && npm run test:pg && npm run test:e2e &&
 
 STATUS: Aprovado — aguardando início
 REGISTRO DE EXECUÇÃO: preencher ao iniciar (branch/worktree) e ao terminar (arquivos, comandos, resultados, pendências). Usar `Implementada — aguardando revisão/integração` até revisão/merge.
+
+NOTA DO ORQUESTRADOR (28/11/2026): na revisão foi detectado que a rota de replay ficou apenas em `server.ts`, fora dos entry points de produção e dos contratos. O usuário aprovou a **ampliação de escopo** acima (caminhos e critérios adicionados) antes da integração; a correção deve ser feita pelo mesmo operário no worktree atual, sem novo branch.
