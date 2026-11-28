@@ -34,5 +34,7 @@ Adotar o domínio **Restaurante Universitário**, com os contextos Pedido/Cardá
 | [0007](0007-turnos-e-reserva.md) | Reserva antes da cobrança | Aceita |
 | [0008](0008-cqrs-e-event-store.md) | Read model com event store em processo | Aceita (temporária) |
 | [0009](0009-sessao-e-hmr.md) | Sessão no sessionStorage e HMR isolado | Aceita |
+| [0010](0010-mensageria-outbox.md) | RabbitMQ, Outbox e entrega *at-least-once* | Aceita |
+| [0011](0011-resiliencia-observabilidade.md) | Resiliência e observabilidade (versão leve) | Aceita |
 
-Decisões ainda em aberto (bloqueiam os briefs BR-01 e BR-03): broker/outbox e política de resiliência/observabilidade.
+Decisão pendente: política de preço por categoria (ADR-012), a registrar antes do BR-02. Worktrees e branches são provisionados conforme o brief primário [BR-00](../briefs/BR-00-orquestracao-worktrees.md).
