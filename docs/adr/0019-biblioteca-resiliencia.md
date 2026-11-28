@@ -46,3 +46,18 @@ O módulo interno pode ficar como fallback para testes e para o modo sem URLs de
 - Testes: `src/server/__tests__/pagamento-opossum.test.ts` (fechado → aberto → meio-aberto →
   fechado, fail-fast sem executar a ação, timeout contado como falha) e
   `src/server/__tests__/pagamento-http.test.ts` (timeout/retry/circuit breaker na SAGA via HTTP).
+
+## Registro de implementação (BR-13 — 28/11/2026)
+
+- `src/server/readmodel/bff.ts` consulta o Pagamento (GET do perfil) e o Preparo (GET da fila)
+  por circuitos `opossum` próprios do BFF (`circuitoBffPagamento`/`circuitoBffPreparo`,
+  construídos pelos adaptadores dos clientes). Timeout e retry (2 tentativas, backoff curto)
+  permanecem explícitos; o `correlation-id` do contexto viaja no cabeçalho `X-Correlation-Id`
+  e é gravado nos logs JSON `bff.circuito.*` e `bff.degradado`.
+- Sem `PAGAMENTO_URL`/`PREPARO_URL`, o BFF mantém o fallback em processo (flag de
+  indisponibilidade + circuito interno do Pagamento; sem consulta HTTP ao Preparo). Com as URLs,
+  qualquer falha — inclusive circuito aberto — vira `degradado: true` com aviso e 200, nunca 500.
+  Nenhuma regra de domínio/SAGA/cardápio/carteira/auth foi alterada; nenhuma dependência nova.
+- Testes: `src/server/__tests__/bff-opossum.test.ts` (fechado → aberto → meio-aberto → fechado
+  nos circuitos do BFF, fail-fast sem nova chamada HTTP, endpoint `/bff/meus-pedidos` com 200 e
+  aviso quando Pagamento e Preparo falham, correlation-id nos cabeçalhos e nos logs).
