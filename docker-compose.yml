@@ -1,0 +1,111 @@
+services:
+  postgres-pedido:
+    image: postgres:16-alpine
+    container_name: ru-postgres-pedido
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PEDIDO_DB_NAME:-pedido_db}
+      POSTGRES_USER: ${PEDIDO_DB_USER:-ru_pedido}
+      POSTGRES_PASSWORD: ${PEDIDO_DB_PASSWORD:-ru_pedido_dev}
+    ports:
+      - "${PEDIDO_DB_PORT:-5433}:5432"
+    volumes:
+      - pgdata_pedido:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PEDIDO_DB_USER:-ru_pedido} -d ${PEDIDO_DB_NAME:-pedido_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - ru-network
+
+  postgres-pagamento:
+    image: postgres:16-alpine
+    container_name: ru-postgres-pagamento
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PAGAMENTO_DB_NAME:-pagamento_db}
+      POSTGRES_USER: ${PAGAMENTO_DB_USER:-ru_pagamento}
+      POSTGRES_PASSWORD: ${PAGAMENTO_DB_PASSWORD:-ru_pagamento_dev}
+    ports:
+      - "${PAGAMENTO_DB_PORT:-5434}:5432"
+    volumes:
+      - pgdata_pagamento:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PAGAMENTO_DB_USER:-ru_pagamento} -d ${PAGAMENTO_DB_NAME:-pagamento_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - ru-network
+
+  postgres-preparo:
+    image: postgres:16-alpine
+    container_name: ru-postgres-preparo
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PREPARO_DB_NAME:-preparo_db}
+      POSTGRES_USER: ${PREPARO_DB_USER:-ru_preparo}
+      POSTGRES_PASSWORD: ${PREPARO_DB_PASSWORD:-ru_preparo_dev}
+    ports:
+      - "${PREPARO_DB_PORT:-5435}:5432"
+    volumes:
+      - pgdata_preparo:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PREPARO_DB_USER:-ru_preparo} -d ${PREPARO_DB_NAME:-preparo_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    networks:
+      - ru-network
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ru-digital-web
+    restart: unless-stopped
+    depends_on:
+      postgres-pedido:
+        condition: service_healthy
+      postgres-pagamento:
+        condition: service_healthy
+      postgres-preparo:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 3000
+      DATABASE_URL_PEDIDO: ${DATABASE_URL_PEDIDO:-postgresql://${PEDIDO_DB_USER:-ru_pedido}:${PEDIDO_DB_PASSWORD:-ru_pedido_dev}@postgres-pedido:5432/${PEDIDO_DB_NAME:-pedido_db}}
+      DATABASE_URL_PAGAMENTO: ${DATABASE_URL_PAGAMENTO:-postgresql://${PAGAMENTO_DB_USER:-ru_pagamento}:${PAGAMENTO_DB_PASSWORD:-ru_pagamento_dev}@postgres-pagamento:5432/${PAGAMENTO_DB_NAME:-pagamento_db}}
+      DATABASE_URL_PREPARO: ${DATABASE_URL_PREPARO:-postgresql://${PREPARO_DB_USER:-ru_preparo}:${PREPARO_DB_PASSWORD:-ru_preparo_dev}@postgres-preparo:5432/${PREPARO_DB_NAME:-preparo_db}}
+      COZINHA_PASSCODE: ${COZINHA_PASSCODE:-}
+      GESTOR_PASSCODE: ${GESTOR_PASSCODE:-}
+      SESSION_SECRET: ${SESSION_SECRET:-}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => { if (!r.ok) process.exit(1); }).catch(() => process.exit(1));",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - ru-network
+
+volumes:
+  pgdata_pedido:
+  pgdata_pagamento:
+  pgdata_preparo:
+
+networks:
+  ru-network:
+    driver: bridge
