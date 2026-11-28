@@ -38,5 +38,6 @@ Adotar o domínio **Restaurante Universitário**, com os contextos Pedido/Cardá
 | [0011](0011-resiliencia-observabilidade.md) | Resiliência e observabilidade (versão leve) | Aceita |
 | [0012](0012-cardapio-data-categoria.md) | Cardápio por data/refeição e preço por categoria | Aceita |
 | [0013](0013-recuperacao-saga.md) | Estado retomável da SAGA de fazer pedido | Aceita |
+| [0014](0014-perfis-servico-e-contratos-json.md) | Implantação por perfis e contratos OpenAPI em JSON | Aceita |
 
 Worktrees e branches são provisionados conforme o brief primário [BR-00](../briefs/BR-00-orquestracao-worktrees.md).

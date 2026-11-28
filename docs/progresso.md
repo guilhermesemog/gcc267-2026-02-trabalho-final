@@ -91,7 +91,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | 3 | ✅ BR-03 integrado: resiliência, logs, Jaeger e roteiro do caos | `docs/briefs/BR-03-resiliencia-observabilidade.md` | D7 concluído |
 | 4 | ✅ BR-02 integrado: cardápio por data/refeição e preço por categoria | `docs/briefs/BR-02-cardapio-data-categoria.md` | RF-01 a RF-05 concluídos na API |
 | 5 | ✅ BR-05 integrado: `saga_pedido`, retomada e seis cenários forçados | `docs/briefs/BR-05-saga-recuperacao-falhas.md` | D5 concluído |
-| 6 | Contratos OpenAPI e serviços implantáveis separadamente | a criar (novo brief) | D3 e rubrica "≥2 serviços" — próxima tarefa |
+| 6 | Contratos OpenAPI e serviços implantáveis separadamente | `docs/briefs/BR-06-contratos-perfis-servico.md` | D3 e rubrica "≥2 serviços" — próxima tarefa; ADR-014 aprovado |
 | 7 | Event Sourcing do saldo da carteira com snapshot | a criar (novo brief) | D6 completo |
 | 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | a criar (novo brief) | D8 completo |
 | 9 | Notificação simulada (bônus) e meios externos/falha injetável rica | a criar (novo brief) | RF-23 e RF-11..14 |
@@ -102,7 +102,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 - **Permissão:** a conta `joaopbrites` tem apenas leitura no upstream; o PR saiu de um fork.
 - **Licença MIT:** escolhida para atender D1 — confirmar com a equipe.
-- **Decisões:** ADR-010 a 013 aprovadas. O item 6 (D3) exige decisão sobre contratos OpenAPI e sobre o modelo de implantação dos serviços (processos separados × perfis de serviço no monólito) — a apresentar antes da implementação.
+- **Decisões:** ADR-010 a 014 aprovadas (a 014 define perfis de serviço e contratos em JSON para o D3). Itens 7 a 9 ainda exigem novos briefs e decisões específicas.
 - **Persona:** `docs/agentes/persona-arquiteto.md` descreve outro domínio (TastyIgniter/Laravel) e um arquivo de requisitos inexistente; a fonte de verdade adotada foi a especificação RU Digital.
 - **Ambiente:** app em `http://localhost:3000` (memória) e três PostgreSQL no Docker (5433/5434/5435); validações com Compose usaram override temporário de portas, sem tocar nos containers pré-existentes.
 - **Mensageria:** ordem de consumo entre eventos de contextos diferentes pode divergir de `occurredAt`; o replay é determinístico.
@@ -112,4 +112,4 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 ## 6. Próximo passo recomendado
 
-Preparar o D3 (contratos OpenAPI e serviços implantáveis), apresentando antes as decisões de contrato e de topologia de implantação. A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
+Executar BR-06 (D3 — contratos OpenAPI em JSON e implantação por `SERVICE_ROLE`), com ADR-014 aprovado e brief pronto; depois seguir para D6 (Event Sourcing da carteira). A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
