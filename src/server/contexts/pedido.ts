@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { CategoriaRefeicao, Comanda, ItemComanda, Refeicao, StatusComanda } from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
+import { SQL_CRIAR_OUTBOX } from '../readmodel/outbox';
 
 // Armazenamento isolado em memória (fallback quando DATABASE_URL_PEDIDO não estiver definida)
 const cardapioStore = new Map<string, Refeicao>();
@@ -245,6 +246,9 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
         subtotal DOUBLE PRECISION NOT NULL
       );
     `);
+
+    // BR-01: outbox no mesmo banco do agregado (eventos gravados na transação do comando).
+    await client.query(SQL_CRIAR_OUTBOX);
 
     await client.query(`CREATE SEQUENCE IF NOT EXISTS seq_comanda START WITH 104;`);
 
