@@ -29,7 +29,7 @@ ADR-017 (aliases, sem quebrar rotas legadas), ADR-018 (extração HTTP com `PAGA
 |---|---|---|
 | N1 | ✅ BR-09 | Alinhamento documental ao escopo reduzido (visão, índice de ADRs, progresso) |
 | N2 | ✅ BR-10 | Contratos mínimos da spec reduzida via aliases (integrado em `166c625`) |
-| N3 | BR-11 | Extração do serviço de Pagamento |
+| N3 | ✅ BR-11 | Extração do serviço de Pagamento (integrado em `eea365a`) |
 | N4 | BR-12 | Extração do serviço de Preparo |
 | N5 | BR-13 | `opossum` no BFF (circuit breaker/timeout/retry) |
 | N6 | BR-14 | Roteiro de vídeo e README reprodutível |
