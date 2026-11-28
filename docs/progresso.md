@@ -6,12 +6,12 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 | Item | Situação |
 |---|---|
-| Branch de trabalho | `feat/requisitos-ru-digital` — BR-01, BR-03 e BR-02 integrados (merges `406b4a5`, `db29d33`, `0c3ce2a`); 12 commits à frente do `fork/feat/requisitos-ru-digital` |
-| Publicação | fork `joaopbrites/gcc267-2026-02-desafio-01` (a conta não tem escrita no upstream) |
+| Branch de trabalho | `feat/requisitos-ru-digital` — BR-01, BR-03 e BR-02 integrados (merges `406b4a5`, `db29d33`, `0c3ce2a`); commits publicados no fork em 28/11/2026 |
+| Publicação | fork `joaopbrites/gcc267-2026-02-desafio-01` (a conta não tem escrita no upstream) — PR #1 atualizado com o push |
 | Pull request | [PR #1](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/pull/1) — aberto contra `main`; revisão humana pendente |
 | Working tree | limpa, exceto `docs/agentes/` (arquivos fornecidos pela equipe, deliberadamente não versionados) |
 | CI no GitHub | configurada no PR; ainda sem checks reportados na última consulta |
-| Worktrees | principal + `/tmp/opencode/ru-digital-br-02` (BR-02 integrado, aguardando brief primário de limpeza) |
+| Worktrees | apenas o worktree principal — BR-01, BR-03 e BR-02 integrados e limpos (BR-00b/00d/00f) |
 
 ## 2. O que foi entregue (com evidência)
 
@@ -91,7 +91,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | 3 | ✅ BR-03 integrado: resiliência, logs, Jaeger e roteiro do caos | `docs/briefs/BR-03-resiliencia-observabilidade.md` | D7 concluído |
 | 4 | ✅ BR-02 integrado: cardápio por data/refeição e preço por categoria | `docs/briefs/BR-02-cardapio-data-categoria.md` | RF-01 a RF-05 concluídos na API |
 | 5 | Contratos OpenAPI e serviços implantáveis separadamente | a criar (novo brief) | D3 e rubrica "≥2 serviços" |
-| 6 | Recuperação da SAGA após reinício + 6 cenários de falha forçados | a criar (novo brief) | D5 completo |
+| 6 | Recuperação da SAGA após reinício + 6 cenários de falha forçados | `docs/briefs/BR-05-saga-recuperacao-falhas.md` | D5 completo — próxima tarefa; ADR-013 aprovado |
 | 7 | Event Sourcing do saldo da carteira com snapshot | a criar (novo brief) | D6 completo |
 | 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | a criar (novo brief) | D8 completo |
 | 9 | Notificação simulada (bônus) e meios externos/falha injetável rica | a criar (novo brief) | RF-23 e RF-11..14 |
@@ -111,4 +111,4 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 ## 6. Próximo passo recomendado
 
-A sequência aprovada (BR-01 → BR-03 → BR-02) está integrada. Antes de continuar, revisar manualmente o PR #1 e aprovar os briefs/decisões dos itens 5 a 9 da priorização. A marcação final de `Concluída` nos briefs depende dessa revisão humana.
+A sequência aprovada (BR-01 → BR-03 → BR-02) está integrada e publicada no fork. Próximo passo: BR-05 (D5 — SAGA retomável e seis cenários forçados), com ADR-013 já aprovado e brief pronto; depois D3 (OpenAPI/serviços). A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.

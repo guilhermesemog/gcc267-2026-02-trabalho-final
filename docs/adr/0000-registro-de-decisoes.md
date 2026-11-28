@@ -37,5 +37,6 @@ Adotar o domínio **Restaurante Universitário**, com os contextos Pedido/Cardá
 | [0010](0010-mensageria-outbox.md) | RabbitMQ, Outbox e entrega *at-least-once* | Aceita |
 | [0011](0011-resiliencia-observabilidade.md) | Resiliência e observabilidade (versão leve) | Aceita |
 | [0012](0012-cardapio-data-categoria.md) | Cardápio por data/refeição e preço por categoria | Aceita |
+| [0013](0013-recuperacao-saga.md) | Estado retomável da SAGA de fazer pedido | Aceita |
 
 Worktrees e branches são provisionados conforme o brief primário [BR-00](../briefs/BR-00-orquestracao-worktrees.md).
