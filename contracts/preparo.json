@@ -26,6 +26,28 @@
     }
   ],
   "paths": {
+    "/cozinha/fila": {
+      "get": {
+        "summary": "Nova (spec reduzida): fila da cozinha; alias de /api/preparo/fila (ADR-017).",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Fila de pedidos confirmados.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["fila"],
+                  "properties": {
+                    "fila": { "type": "array", "items": { "type": "object", "required": [], "properties": {} } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health/live": {
       "get": {
         "summary": "Liveness do processo, independente de dependências.",

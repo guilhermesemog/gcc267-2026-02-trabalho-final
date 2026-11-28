@@ -208,6 +208,35 @@ Endpoints adicionais:
 - A categoria do comensal é derivada do `vinculo` (case-insensitive): `Discente` → `ALUNO`, `Docente`/`Técnico` → `SERVIDOR`, demais → `VISITANTE`. O Pedido calcula o valor e envia apenas o total ao Pagamento.
 - Sem preço para a categoria, item fora da data/refeição ou item indisponível, o pedido é recusado (`PRECO_NAO_CADASTRADO`, `ITEM_FORA_DO_CARDAPIO`, `ITEM_INDISPONIVEL`) antes de criar comanda, reservar porção ou cobrar.
 
+### Contratos mínimos da spec reduzida — nova x legada (BR-10 / ADR-017)
+
+Os quatro caminhos exigidos pela [spec reduzida](docs/escopo-reduzido-oficial.md) são **aliases** das operações já existentes, sem autenticação e sem substituir as rotas `/api/...`. Todos estão no perfil núcleo (entrada única); o de falha também está no perfil pagamento.
+
+| Nova (spec) | Legada (compatibilidade) | Comportamento |
+|---|---|---|
+| `POST /pedidos` | `POST /api/saga/fazer-pedido` | `202 { "pedidoId": "..." }`; usa um prato fixo de seed e o preço do cardápio/categoria do comensal. O desfecho da SAGA é consultado depois. |
+| `GET /bff/meus-pedidos` | `GET /api/bff/meus-pedidos` | Mesma leitura agregada (CQRS), inclusive degradação controlada. |
+| `GET /cozinha/fila` | `GET /api/preparo/fila` | Mesma fila de pedidos confirmados da cozinha. |
+| `POST /admin/gateway/falha` | `POST /api/pagamento/simulacao-falha` | `normal`/`recusar`/`timeout` no corpo (`{ "modo": "recusar" }`); a flag booleana antiga continua valendo como alias. |
+
+Autenticação está fora do escopo novo: envie `comensalId` no cabeçalho. Sem esse cabeçalho, vale a sessão JWT legada, se houver, ou o comensal de seed `aluno-01`. Modos de falha:
+
+- `normal` — cobrança normal.
+- `recusar` — pagamento recusado sem débito: a SAGA libera a reserva e cancela o pedido (`CANCELADO` no read model), sem estorno.
+- `timeout` — falha transitória com retry/circuit breaker; o BFF responde `degradado: true` em vez de 500 e `/health/ready` fica `503`.
+
+O modo inicial também pode vir de `GATEWAY_FALHA_MODE` em `.env.example`; a rota administrativa sobrescreve esse valor. Exemplo mínimo com `curl` (sem token):
+
+```bash
+curl -sS -X POST http://127.0.0.1:3000/admin/gateway/falha \
+  -H 'Content-Type: application/json' -d '{"modo":"normal"}'
+curl -sS -X POST http://127.0.0.1:3000/pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/bff/meus-pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/cozinha/fila
+```
+
+Para ver a compensação: rode o vídeo/roteiro com `{"modo":"recusar"}` antes do `POST /pedidos`; o read model passa a mostrar `statusPedido: CANCELADO`, `statusPagamento: RECUSADO` e `statusPreparo: liberado`, e a carteira permanece intacta. Restaure com `{"modo":"normal"}`.
+
 ## Qualidade, segredos e deploy (D8)
 
 O badge no topo aponta para o workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml).

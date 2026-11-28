@@ -26,6 +26,39 @@
     }
   ],
   "paths": {
+    "/bff/meus-pedidos": {
+      "get": {
+        "summary": "Nova (spec reduzida): pedidos consolidados do comensal; alias sem autenticação de /api/bff/meus-pedidos (ADR-017).",
+        "security": [],
+        "parameters": [
+          {
+            "name": "comensalId",
+            "in": "header",
+            "required": false,
+            "description": "Identificador do comensal; sem ele vale a sessão legada ou o comensal seed.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resposta consolidada, com aviso em caso de degradação.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["pedidos", "degradado"],
+                  "properties": {
+                    "pedidos": { "type": "array", "items": { "type": "object", "required": [], "properties": {} } },
+                    "degradado": { "type": "boolean" },
+                    "aviso": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/bff/meus-pedidos": {
       "get": {
         "summary": "Pedidos consolidados do aluno (BFF degradado).",

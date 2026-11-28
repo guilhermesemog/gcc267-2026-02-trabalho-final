@@ -32,3 +32,15 @@ existentes ganham os novos paths.
   "nova (spec) x legada (compatibilidade)".
 - A autenticação continua fora do escopo novo: o cabeçalho `comensalId` é suficiente para os
   aliases; o JWT antigo fica apenas nas rotas legadas.
+
+## Registro de implementação (BR-10)
+
+- Aliases montados em `src/server/routes/specMinima.ts` e registrados no perfil núcleo;
+  `/admin/gateway/falha` também é montado no perfil pagamento, onde a configuração é persistida.
+- `POST /pedidos` usa o prato de seed `ref-01` e o preço por categoria do cardápio; responde
+  `202 { pedidoId }` tanto no caminho feliz quanto na compensação, cujo desfecho é lido em
+  `/bff/meus-pedidos`.
+- Os modos são persistidos em `gateway_falha_config`. `timeout` reutiliza a flag booleana de
+  indisponibilidade (retry/circuit breaker/BFF degradado); `recusar` devolve recusa sem débito
+  e a SAGA existente compensa (reserva liberada + comanda cancelada), sem estorno.
+- Nenhuma rota legada, regra de SAGA, autenticação ou dependência foi alterada.
