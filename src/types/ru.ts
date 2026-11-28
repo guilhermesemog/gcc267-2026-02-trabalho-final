@@ -187,6 +187,15 @@ export interface EventoLedger {
   criadoEm: string;
 }
 
+/** ADR-017/spec reduzida RF-4: modos do gateway simulado de pagamento. */
+export type ModoFalhaGateway = 'normal' | 'recusar' | 'timeout';
+
+export const MODOS_FALHA_GATEWAY: ModoFalhaGateway[] = ['normal', 'recusar', 'timeout'];
+
+export function isModoFalhaGateway(valor: unknown): valor is ModoFalhaGateway {
+  return MODOS_FALHA_GATEWAY.includes(valor as ModoFalhaGateway);
+}
+
 export type CodigoErroCobranca = 'SERVICO_INDISPONIVEL' | 'SALDO_INSUFICIENTE' | 'ESTORNADO';
 
 export type ResultadoCobranca =

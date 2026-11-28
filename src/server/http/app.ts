@@ -16,6 +16,10 @@ import { registrarRotasPedido } from '../routes/pedido';
 import { registrarRotasPreparo } from '../routes/preparo';
 import { registrarRotasSaude } from '../routes/saude';
 import { registrarRotasSaga } from '../routes/saga';
+import {
+  registrarAdminGatewaySpecMinima,
+  registrarAliasesSpecMinima,
+} from '../routes/specMinima';
 import { initReadModel } from '../readmodel/readModel';
 import {
   initSagaStore,
@@ -81,8 +85,11 @@ export async function criarApp(options: CriarAppOptions = {}): Promise<Express> 
     registrarRotasPreparo(app);
     registrarRotasBff(app);
     registrarRotasSaga(app);
+    // ADR-017: aliases da spec reduzida somados às rotas legadas, sem substituí-las.
+    registrarAliasesSpecMinima(app);
   } else if (papel === 'pagamento') {
     registrarRotasPagamento(app);
+    registrarAdminGatewaySpecMinima(app);
   } else {
     registrarRotasPreparo(app);
   }

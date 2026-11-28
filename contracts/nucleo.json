@@ -26,6 +26,165 @@
     }
   ],
   "paths": {
+    "/pedidos": {
+      "post": {
+        "summary": "Nova (spec reduzida): cria pedido de forma assíncrona; alias de /api/saga/fazer-pedido (ADR-017).",
+        "description": "Usa o prato fixo de seed e o preço do cardápio para a categoria do comensal. O desfecho da SAGA é consultado em /bff/meus-pedidos.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "comensalId",
+            "in": "header",
+            "required": false,
+            "description": "Identificador do comensal; sem ele vale a sessão legada ou o comensal seed.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Pedido recebido (confirmado ou compensado pela SAGA).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["pedidoId"],
+                  "properties": { "pedidoId": { "type": "string" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Pedido recusado antes da SAGA.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Comensal não encontrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/bff/meus-pedidos": {
+      "get": {
+        "summary": "Nova (spec reduzida): leitura agregada dos pedidos do comensal; alias de /api/bff/meus-pedidos (ADR-017).",
+        "security": [],
+        "parameters": [
+          {
+            "name": "comensalId",
+            "in": "header",
+            "required": false,
+            "description": "Identificador do comensal; sem ele vale a sessão legada ou o comensal seed.",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Pedidos consolidados do read model (degradação controlada).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["pedidos", "degradado"],
+                  "properties": {
+                    "pedidos": { "type": "array", "items": { "type": "object", "required": [], "properties": {} } },
+                    "degradado": { "type": "boolean" },
+                    "aviso": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cozinha/fila": {
+      "get": {
+        "summary": "Nova (spec reduzida): fila da cozinha; alias de /api/preparo/fila (ADR-017).",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Fila de pedidos confirmados.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["fila"],
+                  "properties": {
+                    "fila": { "type": "array", "items": { "type": "object", "required": [], "properties": {} } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/gateway/falha": {
+      "post": {
+        "summary": "Nova (spec reduzida): configura o modo do gateway simulado (ADR-017).",
+        "description": "Substitui a flag booleana como interface administrativa; /api/pagamento/simulacao-falha permanece como alias legado.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["modo"],
+                "properties": {
+                  "modo": { "type": "string", "enum": ["normal", "recusar", "timeout"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Modo aplicado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["modo", "pagamentoIndisponivel"],
+                  "properties": {
+                    "modo": { "type": "string", "enum": ["normal", "recusar", "timeout"] },
+                    "pagamentoIndisponivel": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Modo de falha inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health/live": {
       "get": {
         "summary": "Liveness do processo, independente de dependências.",

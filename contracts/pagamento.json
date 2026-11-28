@@ -26,6 +26,56 @@
     }
   ],
   "paths": {
+    "/admin/gateway/falha": {
+      "post": {
+        "summary": "Nova (spec reduzida): configura o modo do gateway simulado (ADR-017).",
+        "description": "Também montado no perfil pagamento, onde a configuração é persistida. A flag booleana legada /api/pagamento/simulacao-falha continua valendo como alias.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["modo"],
+                "properties": {
+                  "modo": { "type": "string", "enum": ["normal", "recusar", "timeout"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Modo aplicado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["modo", "pagamentoIndisponivel"],
+                  "properties": {
+                    "modo": { "type": "string", "enum": ["normal", "recusar", "timeout"] },
+                    "pagamentoIndisponivel": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Modo de falha inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health/live": {
       "get": {
         "summary": "Liveness do processo, independente de dependências.",

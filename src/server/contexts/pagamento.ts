@@ -3,12 +3,14 @@ import {
   CarteiraSnapshot,
   EstadoSnapshotCarteira,
   EventoLedger,
+  ModoFalhaGateway,
   PerfilUsuario,
   ResultadoCobranca,
   ResultadoReplayCarteira,
   TipoEventoLedger,
   TipoTransacaoCarteira,
   TransacaoCarteira,
+  isModoFalhaGateway,
 } from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
 import { SQL_CRIAR_OUTBOX } from '../readmodel/outbox';
@@ -22,6 +24,17 @@ const snapshotEventoIdStore = new Map<string, string | null>();
 const pagamentosStore = new Map<string, RegistroPagamento>();
 const ledgerStore: EventoLedger[] = [];
 let servicoIndisponivel = false;
+
+/**
+ * ADR-017/spec reduzida RF-4: modo do gateway simulado. A variável de ambiente é o
+ * valor inicial; `POST /admin/gateway/falha` passa a ser a interface administrativa
+ * (a flag booleana legada continua valendo como alias de `timeout`/`normal`).
+ */
+const modoFalhaDoAmbiente = (): ModoFalhaGateway => {
+  const valor = (process.env.GATEWAY_FALHA_MODE ?? '').trim().toLowerCase();
+  return isModoFalhaGateway(valor) ? valor : 'normal';
+};
+let modoFalhaGateway = modoFalhaDoAmbiente();
 
 /** ADR-015: a cada 10 eventos desde o último snapshot o estado é compactado. */
 const LIMIAR_SNAPSHOT = 10;
@@ -488,6 +501,14 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
       );
     `);
 
+    // ADR-017: configuração do modo do gateway, separada da flag booleana legada.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS gateway_falha_config (
+        chave TEXT PRIMARY KEY,
+        modo TEXT NOT NULL
+      );
+    `);
+
     // RF-15: a restrição única garante idempotência mesmo sob requisições concorrentes.
     await client.query(`
       CREATE TABLE IF NOT EXISTS pagamentos (
@@ -533,6 +554,17 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
        VALUES ('servico_indisponivel', FALSE)
        ON CONFLICT (chave) DO NOTHING`
     );
+    await client.query(
+      `INSERT INTO gateway_falha_config (chave, modo) VALUES ('modo', $1)
+       ON CONFLICT (chave) DO NOTHING`,
+      [modoFalhaGateway]
+    );
+    const modoPersistido = await client.query<{ modo: string }>(
+      `SELECT modo FROM gateway_falha_config WHERE chave = 'modo'`
+    );
+    if (isModoFalhaGateway(modoPersistido?.rows?.[0]?.modo)) {
+      modoFalhaGateway = modoPersistido.rows[0].modo;
+    }
 
     const countCart = await client.query<{ total: number }>(
       'SELECT COUNT(*)::int AS total FROM carteiras'
@@ -613,6 +645,33 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
   } finally {
     client.release();
   }
+}
+
+/** Flag booleana legada: continua sendo a origem de `timeout`/`normal`. */
+async function definirIndisponibilidade(indisponivel: boolean): Promise<boolean> {
+  const pool = getContextPool('pagamento');
+  if (!pool) {
+    servicoIndisponivel = indisponivel;
+    return servicoIndisponivel;
+  }
+  await pool.query(
+    `INSERT INTO pagamento_config (chave, valor)
+     VALUES ('servico_indisponivel', $1)
+     ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor`,
+    [indisponivel]
+  );
+  return indisponivel;
+}
+
+/** Lê o modo persistido para que todos os perfis de serviço vejam a mesma configuração. */
+async function obterModoFalhaGateway(): Promise<ModoFalhaGateway> {
+  const pool = getContextPool('pagamento');
+  if (!pool) return modoFalhaGateway;
+  const res = await pool.query<{ modo: string }>(
+    `SELECT modo FROM gateway_falha_config WHERE chave = 'modo'`
+  );
+  const modo = res?.rows?.[0]?.modo;
+  return isModoFalhaGateway(modo) ? modo : modoFalhaGateway;
 }
 
 export const pagamentoContext = {
@@ -756,19 +815,27 @@ export const pagamentoContext = {
     return (await this.obterPerfil(input.id))!;
   },
 
-  async setSimulacaoIndisponibilidade(indisponivel: boolean): Promise<boolean> {
+  setSimulacaoIndisponibilidade(indisponivel: boolean): Promise<boolean> {
+    return definirIndisponibilidade(indisponivel);
+  },
+
+  /** ADR-017: alterna o modo do gateway; `timeout` reusa a indisponibilidade transitória. */
+  async setModoFalhaGateway(modo: ModoFalhaGateway): Promise<ModoFalhaGateway> {
     const pool = getContextPool('pagamento');
-    if (!pool) {
-      servicoIndisponivel = indisponivel;
-      return servicoIndisponivel;
+    if (pool) {
+      await pool.query(
+        `INSERT INTO gateway_falha_config (chave, modo) VALUES ('modo', $1)
+         ON CONFLICT (chave) DO UPDATE SET modo = EXCLUDED.modo`,
+        [modo]
+      );
     }
-    await pool.query(
-      `INSERT INTO pagamento_config (chave, valor)
-       VALUES ('servico_indisponivel', $1)
-       ON CONFLICT (chave) DO UPDATE SET valor = EXCLUDED.valor`,
-      [indisponivel]
-    );
-    return indisponivel;
+    modoFalhaGateway = modo;
+    await definirIndisponibilidade(modo === 'timeout');
+    return modo;
+  },
+
+  obterModoFalhaGateway(): Promise<ModoFalhaGateway> {
+    return obterModoFalhaGateway();
   },
 
   async isServicoIndisponivel(): Promise<boolean> {
@@ -928,6 +995,13 @@ export const pagamentoContext = {
         return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
       }
 
+      if ((await obterModoFalhaGateway()) === 'recusar') {
+        const motivo = 'Pagamento recusado pelo gateway simulado (modo recusar).';
+        // Reusa o código de recusa existente: a SAGA compensa sem estorno nem cobrança.
+        registrar('RECUSADO', null, 'SALDO_INSUFICIENTE', motivo);
+        return { ok: false, codigoErro: 'SALDO_INSUFICIENTE', motivo };
+      }
+
       const estado = estadoSnapshotMemoria(input.usuarioId);
       if (!estado) {
         const motivo = `Carteira do usuário ${input.usuarioId} não encontrada.`;
@@ -1024,6 +1098,13 @@ export const pagamentoContext = {
         await registrarBanco('RECUSADO', null, 'SERVICO_INDISPONIVEL', motivo);
         await client.query('COMMIT');
         return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
+      }
+
+      if ((await obterModoFalhaGateway()) === 'recusar') {
+        const motivo = 'Pagamento recusado pelo gateway simulado (modo recusar).';
+        await registrarBanco('RECUSADO', null, 'SALDO_INSUFICIENTE', motivo);
+        await client.query('COMMIT');
+        return { ok: false, codigoErro: 'SALDO_INSUFICIENTE', motivo };
       }
 
       const valorFixo = Number(input.valor.toFixed(2));
