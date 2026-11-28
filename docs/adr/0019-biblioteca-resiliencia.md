@@ -28,3 +28,21 @@ O módulo interno pode ficar como fallback para testes e para o modo sem URLs de
 - Os estados do circuito passam a ser observáveis pela biblioteca; os testes existentes de
   degradação são adaptados, não removidos.
 - Nenhuma telemetria paga ou serviço externo é introduzido.
+
+## Registro de implementação (BR-11 — 28/11/2026)
+
+- Dependência instalada: `opossum@10.0.0` (`package.json`). A biblioteca não publica tipos, por isso
+  `src/server/clients/opossum.d.ts` declara apenas a API utilizada; nenhuma outra dependência foi
+  adicionada.
+- `criarCircuitoPagamentoHttp` embrulha o action em `opossum` com `timeout` explícito,
+  `volumeThreshold: 5`, `errorThresholdPercentage: 99` (abre quando 100% das últimas cinco chamadas
+  falham, pois a biblioteca compara com `>`), `resetTimeout: 30 s` e janelas de 10 s. O adapter
+  expõe `closed/open/half-open` e estatísticas; rejeições em circuito aberto são mapeadas para
+  `CircuitOpenError`, preservando o estado `AGUARDANDO` da SAGA.
+- A cobrança usa `circuitoPagamentoHttp` e o estorno usa `circuitoEstornoHttp` (circuito próprio,
+  para que a compensação não seja bloqueada pelo circuito da cobrança). Retry com backoff e
+  `withTimeout` continuam explícitos na SAGA; o circuito interno do ADR-011 segue como fallback
+  sem `PAGAMENTO_URL`.
+- Testes: `src/server/__tests__/pagamento-opossum.test.ts` (fechado → aberto → meio-aberto →
+  fechado, fail-fast sem executar a ação, timeout contado como falha) e
+  `src/server/__tests__/pagamento-http.test.ts` (timeout/retry/circuit breaker na SAGA via HTTP).

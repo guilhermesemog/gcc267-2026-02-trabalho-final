@@ -857,6 +857,161 @@
           }
         }
       }
+    },
+    "/internal/pagamento/cobrar": {
+      "post": {
+        "summary": "ADR-018 (BR-11): cobrança do Núcleo via API do serviço Pagamento.",
+        "description": "API de serviço para serviço. `paymentAttemptId` é a chave de idempotência e `correlationId` também viaja no cabeçalho X-Correlation-Id.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["usuarioId", "codigoPedido", "paymentAttemptId", "valor", "correlationId"],
+                "properties": {
+                  "usuarioId": { "type": "string" },
+                  "codigoPedido": { "type": "string" },
+                  "paymentAttemptId": { "type": "string" },
+                  "valor": { "type": "number" },
+                  "correlationId": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resultado da cobrança (aprovada, recusada ou idempotente).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok"],
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "saldoApos": { "type": "number" },
+                    "codigoErro": { "type": "string" },
+                    "motivo": { "type": "string" },
+                    "idempotente": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de cobrança inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/pagamento/estornar": {
+      "post": {
+        "summary": "ADR-018 (BR-11): estorno chamado pelo Núcleo via API.",
+        "description": "Compensação idempotente pela mesma chave da cobrança (`codigoPedido::paymentAttemptId`).",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["usuarioId", "codigoPedido", "paymentAttemptId", "valor", "correlationId", "motivo"],
+                "properties": {
+                  "usuarioId": { "type": "string" },
+                  "codigoPedido": { "type": "string" },
+                  "paymentAttemptId": { "type": "string" },
+                  "valor": { "type": "number" },
+                  "correlationId": { "type": "string" },
+                  "motivo": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saldo após o estorno.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["saldo"],
+                  "properties": { "saldo": { "type": "number" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de estorno inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/pagamento/perfil/{usuarioId}": {
+      "get": {
+        "summary": "ADR-018 (BR-11): consulta de perfil/carteira para a SAGA do Núcleo.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "usuarioId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Perfil do comensal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "nome", "saldo"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "nome": { "type": "string" },
+                    "vinculo": { "type": "string" },
+                    "unidade": { "type": "string" },
+                    "saldo": { "type": "number" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Perfil não encontrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

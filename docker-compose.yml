@@ -3,7 +3,7 @@ x-web-base: &web-base
     context: .
     dockerfile: Dockerfile
   restart: unless-stopped
-  depends_on:
+  depends_on: &web-depends
     postgres-pedido:
       condition: service_healthy
     postgres-pagamento:
@@ -146,9 +146,16 @@ services:
     container_name: ru-digital-web-nucleo
     ports:
       - "${PORT:-3000}:3000"
+    depends_on:
+      <<: *web-depends
+      web-pagamento:
+        condition: service_healthy
     environment:
       <<: *web-environment
       SERVICE_ROLE: nucleo
+      # ADR-018: com a URL definida, a SAGA cobra/estorna via API do serviço.
+      PAGAMENTO_URL: ${PAGAMENTO_URL:-http://web-pagamento:3000}
+      PAGAMENTO_TIMEOUT_MS: ${PAGAMENTO_TIMEOUT_MS:-2000}
 
   web-pagamento:
     <<: *web-base

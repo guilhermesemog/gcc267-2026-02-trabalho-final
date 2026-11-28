@@ -4,6 +4,7 @@ const SENHA = 'E2E123!';
 const GESTOR = 'gestor@ru.ufla.br';
 const ALUNO = 'ana.clara@estudante.ufla.br';
 const COZINHA = 'cozinha@ru.ufla.br';
+const DOCENTE = 'carlos.eduardo@ufla.br';
 
 const nav = (page: import('@playwright/test').Page) =>
   page.getByRole('navigation', { name: 'Navegação do sistema' });
@@ -208,5 +209,50 @@ test.describe.serial('RU Digital — fluxo ponta a ponta', () => {
     expect(corpo.encontradas).toBeGreaterThanOrEqual(0);
     expect(corpo.concluidas).toBeGreaterThanOrEqual(0);
     expect(corpo.compensadas).toBeGreaterThanOrEqual(0);
+  });
+
+  test('API interna de Pagamento cobra e estorna com idempotência (BR-11)', async ({ request }) => {
+    await request.post('/api/auth/claim-password', {
+      data: { email: DOCENTE, senha: SENHA },
+    });
+    const token = await tokenApi(request, DOCENTE);
+    const headers = { Authorization: `Bearer ${token}` };
+    const carteira = await request.get('/api/pagamento/carteira', { headers });
+    expect(carteira.ok()).toBeTruthy();
+    const saldoInicial = ((await carteira.json()) as { perfil: { saldo: number } }).perfil.saldo;
+
+    const chave = `BR11-E2E-${Date.now()}`;
+    const entrada = {
+      usuarioId: 'docente-01',
+      codigoPedido: `RU-${chave}`,
+      paymentAttemptId: chave,
+      valor: 1,
+      correlationId: `E2E-${chave}`,
+    };
+    const primeira = await request.post('/internal/pagamento/cobrar', { data: entrada });
+    expect(primeira.ok()).toBeTruthy();
+    expect((await primeira.json()) as { ok: boolean }).toMatchObject({ ok: true });
+
+    const repetida = await request.post('/internal/pagamento/cobrar', { data: entrada });
+    expect(repetida.ok()).toBeTruthy();
+    expect((await repetida.json()) as { idempotente?: boolean }).toMatchObject({
+      idempotente: true,
+    });
+
+    const estorno = { ...entrada, motivo: 'Estorno E2E BR-11' };
+    const primeiroEstorno = await request.post('/internal/pagamento/estornar', {
+      data: estorno,
+    });
+    expect(primeiroEstorno.ok()).toBeTruthy();
+    const segundoEstorno = await request.post('/internal/pagamento/estornar', {
+      data: estorno,
+    });
+    expect(segundoEstorno.ok()).toBeTruthy();
+    expect(await segundoEstorno.json()).toEqual(await primeiroEstorno.json());
+
+    const carteiraFinal = await request.get('/api/pagamento/carteira', { headers });
+    expect(
+      ((await carteiraFinal.json()) as { perfil: { saldo: number } }).perfil.saldo
+    ).toBe(saldoInicial);
   });
 });
