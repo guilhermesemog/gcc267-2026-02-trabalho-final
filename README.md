@@ -138,6 +138,7 @@ Endpoints adicionais:
 - [`docs/dominio/`](docs/dominio/) — Event Storming e diagramas C4 (níveis 1 e 2)
 - [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
 - [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários
+- [`docs/progresso.md`](docs/progresso.md) — entregas, evidências, cobertura da rubrica e pendências
 
 ## Equipe
 

@@ -1,0 +1,106 @@
+# Progresso do RU Digital — estado em 28/11/2026
+
+Este documento consolida **o que já foi entregue**, **as evidências** e **o que falta**, seguindo a especificação `docs/agentes/Especificação de Requisitos — RU Digital.md` e as decisões em `docs/adr/`.
+
+## 1. Estado da entrega
+
+| Item | Situação |
+|---|---|
+| Branch de trabalho | `feat/requisitos-ru-digital` (5 commits Conventional Commits) |
+| Publicação | fork `joaopbrites/gcc267-2026-02-desafio-01` (a conta não tem escrita no upstream) |
+| Pull request | [PR #1](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/pull/1) — aberto contra `main` |
+| Commits | `test:` → `feat:` → `fix(auth):` → `docs:` → `ci:` |
+| Working tree | limpo, exceto `docs/agentes/` (arquivos fornecidos pela equipe, deliberadamente não versionados) |
+| CI no GitHub | configurada no PR; ainda sem checks reportados na última consulta |
+
+## 2. O que foi entregue (com evidência)
+
+| Requisito / padrão | Entrega | Evidência |
+|---|---|---|
+| Idempotência de cobrança e estorno (RF-15) | `pagamentos` com `chave_idempotencia UNIQUE`, resultado original em repetições, tratamento de colisão 23505 | `src/server/contexts/pagamento.ts`, `src/server/__tests__/idempotencia-ledger.test.ts`, `postgres-idempotencia.test.ts` (3 chamadas concorrentes) |
+| Ledger append-only (RF-16) | eventos `CREDITO_RECARREGADO`, `DEBITO_EFETUADO`, `ESTORNO_EFETUADO`; extrato da UI preservado | `pagamento.ts`, `obterLedger()` |
+| Turnos e capacidade (RF-17) | `turnos`, seed de 150 vagas, endpoint de criação | `preparo.ts`, `POST /api/preparo/turnos` |
+| Reserva de porção (RF-18) | reserva idempotente por pedido, expiração de 10 min, liberação na compensação | `preparo.ts`, `reserva.test.ts`, `postgres-reserva.test.ts` (200 p/ 150) |
+| SAGA reordenada (D5) | Pedido → reserva → pagamento → confirmação/fila, com compensações | `fazerPedidoSaga.ts`, `saga.test.ts`, `saga-preparo-falha.test.ts` (falha forçada com mock) |
+| Codificação de retirada (RF-10/20) | código `RET-XXXXXXXX`, validação no balcão, retirada duplicada bloqueada | `pedido.ts`, `preparo.ts`, `retirada-cancelamento.test.ts`, `postgres-retirada.test.ts` |
+| Cancelamento do comensal (RF-08) | estorno + liberação de reserva + `CANCELADO_USUARIO`, prazo de 15 min | `cancelarPedidoSaga.ts` |
+| CQRS (RF-21/22) | event store, projeção `readmodel.pedidos`, endpoints BFF, replay | `src/server/readmodel/readModel.ts`, `readmodel.test.ts`, `postgres-readmodel.test.ts` |
+| Correção do bug de refresh/login | token no `sessionStorage`, restauração via `/api/auth/me`, Vite ignora arquivos de servidor | `src/api/client.ts`, `src/App.tsx`, `vite.config.ts`, E2E de regressão |
+| Evidências arquiteturais (D1/D2/D8) | ADRs 000–009, Event Storming, C4, teste de arquitetura, explicações D1–D8, licença, template de PR | `docs/adr/`, `docs/dominio/`, `docs/explicacoes/`, `src/server/__tests__/arquitetura.test.ts` |
+| CI | lint + unit + SQL (3 Postgres) + build + E2E + badge | `.github/workflows/ci.yml`, `README.md` |
+
+### Suítes e resultados
+
+| Comando | Resultado |
+|---|---|
+| `npm run lint` | ✅ |
+| `npm test` | 40 passaram, 7 SQL ignorados |
+| `npm run test:pg` | 7 passaram |
+| `npm run build` | ✅ |
+| `npm run test:e2e` | 4 passaram (porta 3100, instância isolada) |
+
+## 3. Cobertura da especificação
+
+### Desafios
+
+| Desafio | Situação | Comentário |
+|---|---|---|
+| D1 — Fundação | ✅ | README, docs, licença, CI e ADR-000 |
+| D2 — Monólito modular | ✅ | módulos com API pública, teste de arquitetura, Event Storming e C4 |
+| D3 — Serviços e contratos | ⚠️ | banco por contexto e BFF prontos; falta OpenAPI, testes de contrato e serviços separados |
+| D4 — Mensageria | ❌ | eventos com envelope já existem, mas o barramento é em processo; falta RabbitMQ/Outbox/DLQ |
+| D5 — SAGA | ⚠️ | fluxo e compensações implementados; falta estado retomável após restart e todos os 6 cenários forçados |
+| D6 — CQRS/Event Sourcing | ⚠️ | read model e replay prontos; saldo da carteira ainda não é derivado por replay de eventos com snapshot |
+| D7 — Resiliência e observabilidade | ❌ | há simulação de falha e healthcheck único; falta circuit breaker, retry, logs JSON e Jaeger |
+| D8 — Entrega e operação | ⚠️ | CI e docs prontos; faltam Sonar/gitleaks, roteiro do caos e deploy reproduzível externo |
+
+### Requisitos funcionais (resumo)
+
+| Faixa | Situação |
+|---|---|
+| RF-01 a RF-03 (pratos, cardápio por data/refeição, preço por categoria) | ❌ — cardápio ainda é lista fixa com preço único |
+| RF-04 a RF-05 (consulta com vagas, escolha de data/refeição/turno/prato) | ⚠️ — turnos existem; falta data/refeição no pedido |
+| RF-06 (9 estados do pedido) | ⚠️ — 5 estados implementados; os demais vivem no read model/fila |
+| RF-07 a RF-10 (motivo, cancelamento, consulta, código) | ✅ (consulta em tempo quase real ainda usa a fila na UI) |
+| RF-11 a RF-14 (meios externos, recarga, estorno, falha injetável) | ⚠️ — só carteira; falha é booleana (sem `recusar`/`timeout`/`lento`) |
+| RF-15 a RF-22 (idempotência, ledger, capacidade, reserva, cozinha, retirada, CQRS, replay) | ✅ |
+| RF-23 (notificação bônus) | ❌ |
+| RF-24 / RF-25 (JWT/RBAC, gateway/BFF) | ⚠️ — HMAC Bearer + perfis `aluno/cozinha/gestao`; BFF pronto |
+
+### Requisitos não funcionais
+
+| Faixa | Situação |
+|---|---|
+| RNF-01 / RNF-02 (subida e reprodutibilidade) | ✅/⚠️ — Compose sobe web + 3 bancos; não sobe broker nem observabilidade |
+| RNF-03 a RNF-05 (degradação, correlation-id em log, JSON logs) | ❌ — compensação funciona, mas BFF ainda não degrada e não há logs estruturados |
+| RNF-06 (segurança) | ⚠️ — segredos fora do Git, scrypt, RBAC; faltam gitleaks e checagem OWASP |
+| RNF-07 / RNF-08 (p95, cobertura 70%, Sonar) | ❌ — não medidos |
+| RNF-09 / RNF-10 (custo, config por env) | ✅ — `.env.example` pode ser ampliado com `SESSION_SECRET` |
+
+## 4. O que falta — priorização
+
+| Ordem | Tarefa | Brief | Impacto |
+|---|---|---|---|
+| 1 | Integrar o PR #1 (revisão + merge) e garantir que a CI rode no GitHub | — | Desbloqueia branch-base limpa e delegação |
+| 2 | RabbitMQ + Outbox + `processed_messages` + DLQ, substituindo o barramento em processo | `docs/briefs/BR-01-mensageria-outbox.md` | D4; base para rastreio e degradação |
+| 3 | Circuit breaker, retry/timeout, health checks, logs JSON, Jaeger e roteiro do caos | `docs/briefs/BR-03-resiliencia-observabilidade.md` | D7 e teste do caos da apresentação |
+| 4 | Cardápio por data/refeição e preço por categoria | `docs/briefs/BR-02-cardapio-data-categoria.md` | RF-01 a RF-05 |
+| 5 | Contratos OpenAPI e serviços implantáveis separadamente | a criar | D3 e rubrica "≥2 serviços" |
+| 6 | Recuperação da SAGA após reinício + 6 cenários de falha forçados | a criar | D5 completo |
+| 7 | Event Sourcing do saldo da carteira com snapshot | a criar | D6 completo |
+| 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | a criar | D8 completo |
+| 9 | Notificação simulada (bônus) | a criar | RF-23 |
+
+`docs/briefs/BR-04-evidencias-arquitetura.md` está implementado e aguardando revisão/integração.
+
+## 5. Riscos e decisões pendentes
+
+- **Permissão:** a conta `joaopbrites` tem apenas leitura no upstream; o PR saiu de um fork.
+- **Licença MIT:** escolhida para atender D1 — confirmar com a equipe.
+- **Decisões bloqueantes:** broker/garantia de entrega (BR-01) e política de resiliência (BR-03) exigem ADR aprovado antes da implementação.
+- **Persona:** `docs/agentes/persona-arquiteto.md` descreve outro domínio (TastyIgniter/Laravel) e um arquivo de requisitos inexistente; a fonte de verdade adotada foi a especificação RU Digital.
+- **Ambiente:** app em `http://localhost:3000` (memória) e três PostgreSQL no Docker (5433/5434/5435) em execução durante os testes.
+
+## 6. Próximo passo recomendado
+
+Revisar e integrar o PR #1; em seguida executar BR-01 (mensageria), que destrava rastreio ponta a ponta, degradação do BFF e o teste do caos.
