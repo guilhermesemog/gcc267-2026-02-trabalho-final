@@ -48,3 +48,11 @@ Adotar a opção 1 com snapshot a cada 10 eventos:
 - A migração de `snapshot_evento_id` precisa ser idempotente para bancos já existentes.
 - Este é o único agregado com Event Sourcing; os demais continuam com estado + eventos de
   projeção (ADR-008).
+
+## Registro de execução (BR-07)
+
+- Implementado na branch `work/br-07-event-sourcing-carteira` (worktree `/tmp/opencode/ru-digital-br-07`).
+- `carteiras.snapshot_evento_id` e a coluna de ordem `ledger.seq` são criadas por `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`; uma única migração (`pagamento_config.snapshot_carteira_v1`) consolida bancos já existentes por replay do ledger.
+- Compactação a cada 10 eventos desde o snapshot, na transação do evento; `reconstruirSaldoCarteira()` recalcula do zero e regrava `saldo`/`snapshot_evento_id`.
+- O extrato `transacoes_carteira` não é apagado nem reescrito pelo replay; ledger permanece append-only e a idempotência por `chave_idempotencia` permanece intacta.
+- Endpoint `POST /api/pagamento/carteira/:usuarioId/reconstruir` com `requireAuth` + `requireRole('gestao')` registrado por `registrarRotasPagamento()`, disponível nos entry points de produção (`services/nucleo.ts` e `services/pagamento.ts`) e descrito nos contratos OpenAPI `nucleo.json`/`pagamento.json` (401/403/200/404).

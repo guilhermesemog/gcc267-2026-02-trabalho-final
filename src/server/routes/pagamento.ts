@@ -57,4 +57,25 @@ export function registrarRotasPagamento(app: Express): void {
       return res.json({ pagamentoIndisponivel: ativo });
     }
   );
+
+  // ADR-015: replay do saldo do ledger. Registrada aqui para valer nos entry points
+  // de produção (`services/nucleo.ts` e `services/pagamento.ts`), não só no `server.ts`.
+  app.post(
+    '/api/pagamento/carteira/:usuarioId/reconstruir',
+    requireAuth,
+    requireRole('gestao'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const resultado = await pagamentoContext.reconstruirSaldoCarteira(
+          String(req.params.usuarioId)
+        );
+        return res.status(200).json(resultado);
+      } catch (err) {
+        const status = (err as { status?: number })?.status ?? 500;
+        const code = (err as { code?: string })?.code ?? 'ERRO_REPLAY_CARTEIRA';
+        const mensagem = err instanceof Error ? err.message : 'Falha ao reconstruir o saldo.';
+        return res.status(status).json({ error: mensagem, code });
+      }
+    }
+  );
 }
