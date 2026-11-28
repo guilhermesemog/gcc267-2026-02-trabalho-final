@@ -59,4 +59,6 @@ export const STATUS_COMANDA_META: Record<
   PENDENTE: { label: 'Pendente', colorClass: 'text-amber-700' },
   CONFIRMADO: { label: 'Confirmado', colorClass: 'text-emerald-700' },
   CANCELADO_COMPENSADO: { label: 'Cancelado (Compensação SAGA)', colorClass: 'text-red-700' },
+  CANCELADO_USUARIO: { label: 'Cancelado pelo comensal', colorClass: 'text-red-700' },
+  FALHOU: { label: 'Falhou (sem vagas)', colorClass: 'text-red-700' },
 };

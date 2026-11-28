@@ -40,7 +40,12 @@ export interface ItemComanda {
   subtotal: number;
 }
 
-export type StatusComanda = 'PENDENTE' | 'CONFIRMADO' | 'CANCELADO_COMPENSADO';
+export type StatusComanda =
+  | 'PENDENTE'
+  | 'CONFIRMADO'
+  | 'CANCELADO_COMPENSADO'
+  | 'CANCELADO_USUARIO'
+  | 'FALHOU';
 
 export interface Comanda {
   id: string;
@@ -52,6 +57,8 @@ export interface Comanda {
   observacao?: string;
   status: StatusComanda;
   motivoCancelamento?: string;
+  /** RF-10: código único de retirada, gerado no momento da confirmação. */
+  codigoRetirada?: string;
   correlationId: string;
   criadoEm: string;
   atualizadoEm: string;
@@ -84,6 +91,32 @@ export interface CarteiraSnapshot {
   pagamentoIndisponivel: boolean;
 }
 
+/** Eventos contábeis imutáveis do ledger (RF-16 / base do Event Sourcing do D6). */
+export type TipoEventoLedger = 'CREDITO_RECARREGADO' | 'DEBITO_EFETUADO' | 'ESTORNO_EFETUADO';
+
+export interface EventoLedger {
+  id: string;
+  usuarioId: string;
+  tipo: TipoEventoLedger;
+  valor: number;
+  saldoApos: number;
+  descricao: string;
+  correlationId?: string;
+  pedidoId?: string;
+  criadoEm: string;
+}
+
+export type CodigoErroCobranca = 'SERVICO_INDISPONIVEL' | 'SALDO_INSUFICIENTE' | 'ESTORNADO';
+
+export type ResultadoCobranca =
+  | { ok: true; saldoApos: number; idempotente?: boolean }
+  | {
+      ok: false;
+      codigoErro: CodigoErroCobranca;
+      motivo: string;
+      idempotente?: boolean;
+    };
+
 export type StatusPreparo = 'recebido' | 'em_preparo' | 'pronto' | 'retirado';
 
 export interface ItemPreparo {
@@ -96,10 +129,44 @@ export interface ItemPreparo {
   itens: ItemComanda[];
   observacao?: string;
   status: StatusPreparo;
+  codigoRetirada?: string;
   correlationId: string;
   criadoEm: string;
   atualizadoEm: string;
 }
+
+/** RF-17: capacidade de porções por turno de retirada. */
+export interface Turno {
+  id: string;
+  data: string;
+  refeicao: string;
+  inicio: string;
+  fim: string;
+  capacidade: number;
+  vagasDisponiveis: number;
+  criadoEm: string;
+}
+
+export type EstadoReserva = 'RESERVADA' | 'CONFIRMADA' | 'LIBERADA';
+
+/** RF-18: reserva de porção, com expiração enquanto o pagamento não é confirmado. */
+export interface Reserva {
+  id: string;
+  pedidoId: string;
+  turnoId: string;
+  estado: EstadoReserva;
+  expiraEm: string;
+  correlationId: string;
+  criadoEm: string;
+}
+
+export type ResultadoReserva =
+  | { ok: true; reserva: Reserva }
+  | {
+      ok: false;
+      codigoErro: 'SEM_VAGAS' | 'TURNO_NAO_ENCONTRADO';
+      motivo: string;
+    };
 
 export type StatusEtapaSaga = 'SUCESSO' | 'FALHA' | 'COMPENSADO';
 

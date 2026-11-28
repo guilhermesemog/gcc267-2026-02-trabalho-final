@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { Pool } from 'pg';
 import { CategoriaRefeicao, Comanda, ItemComanda, Refeicao, StatusComanda } from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
@@ -147,6 +148,7 @@ interface ComandaRow {
   status: StatusComanda;
   correlation_id: string;
   motivo_cancelamento: string | null;
+  codigo_retirada: string | null;
   criado_em: Date | string;
   atualizado_em: Date | string;
 }
@@ -185,6 +187,7 @@ function mapComanda(row: ComandaRow, itens: ItemComanda[]): Comanda {
     status: row.status,
     correlationId: row.correlation_id,
     motivoCancelamento: row.motivo_cancelamento || undefined,
+    codigoRetirada: row.codigo_retirada || undefined,
     criadoEm: new Date(row.criado_em).toISOString(),
     atualizadoEm: new Date(row.atualizado_em).toISOString(),
   };
@@ -220,10 +223,16 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
         status TEXT NOT NULL,
         correlation_id TEXT NOT NULL,
         motivo_cancelamento TEXT,
+        codigo_retirada TEXT UNIQUE,
         criado_em TIMESTAMPTZ NOT NULL,
         atualizado_em TIMESTAMPTZ NOT NULL
       );
     `);
+
+    // Migração idempotente: bancos criados antes do RF-10 não tinham esta coluna.
+    await client.query(
+      `ALTER TABLE comandas ADD COLUMN IF NOT EXISTS codigo_retirada TEXT UNIQUE`
+    );
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS comanda_itens (
@@ -268,8 +277,8 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
     if (countCmd.rows[0].total === 0) {
       for (const cmd of seedComandas) {
         await client.query(
-          `INSERT INTO comandas (id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, criado_em, atualizado_em)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          `INSERT INTO comandas (id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, codigo_retirada, criado_em, atualizado_em)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11)
            ON CONFLICT (id) DO NOTHING`,
           [
             cmd.id,
@@ -647,14 +656,41 @@ export const pedidoContext = {
     }
   },
 
+  async obterComanda(comandaId: string): Promise<Comanda | undefined> {
+    const pool = getContextPool('pedido');
+    if (!pool) return comandasStore.get(comandaId);
+
+    const res = await pool.query<ComandaRow>(
+      `SELECT id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, codigo_retirada, criado_em, atualizado_em
+       FROM comandas WHERE id = $1`,
+      [comandaId]
+    );
+    if (!res.rows[0]) return undefined;
+    const itensRes = await pool.query<ComandaItemRow>(
+      `SELECT comanda_id, refeicao_id, nome, quantidade, preco_unitario, subtotal
+       FROM comanda_itens WHERE comanda_id = $1 ORDER BY id ASC`,
+      [comandaId]
+    );
+    const itens: ItemComanda[] = itensRes.rows.map((r) => ({
+      refeicaoId: r.refeicao_id,
+      nome: r.nome,
+      quantidade: Number(r.quantidade),
+      precoUnitario: Number(r.preco_unitario),
+      subtotal: Number(r.subtotal),
+    }));
+    return mapComanda(res.rows[0], itens);
+  },
+
   async confirmarComanda(comandaId: string): Promise<Comanda> {
     const pool = getContextPool('pedido');
+    const codigoRetirada = `RET-${randomBytes(4).toString('hex').toUpperCase()}`;
     if (!pool) {
       const comanda = comandasStore.get(comandaId);
       if (!comanda) throw new Error(`Comanda ${comandaId} não encontrada.`);
       const atualizada: Comanda = {
         ...comanda,
         status: 'CONFIRMADO',
+        codigoRetirada,
         atualizadoEm: agoraIso(),
       };
       comandasStore.set(comandaId, atualizada);
@@ -663,10 +699,10 @@ export const pedidoContext = {
 
     const res = await pool.query<ComandaRow>(
       `UPDATE comandas
-       SET status = 'CONFIRMADO', atualizado_em = $2
+       SET status = 'CONFIRMADO', codigo_retirada = $2, atualizado_em = $3
        WHERE id = $1
-       RETURNING id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, criado_em, atualizado_em`,
-      [comandaId, agoraIso()]
+       RETURNING id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, codigo_retirada, criado_em, atualizado_em`,
+      [comandaId, codigoRetirada, agoraIso()]
     );
     if (!res.rows[0]) {
       throw new Error(`Comanda ${comandaId} não encontrada.`);
@@ -686,14 +722,21 @@ export const pedidoContext = {
     return mapComanda(res.rows[0], itens);
   },
 
-  async cancelarComandaPorCompensacao(comandaId: string, motivo: string): Promise<Comanda> {
+  async cancelarComandaPorCompensacao(
+    comandaId: string,
+    motivo: string,
+    statusFinal:
+      | 'CANCELADO_COMPENSADO'
+      | 'CANCELADO_USUARIO'
+      | 'FALHOU' = 'CANCELADO_COMPENSADO'
+  ): Promise<Comanda> {
     const pool = getContextPool('pedido');
     if (!pool) {
       const comanda = comandasStore.get(comandaId);
       if (!comanda) throw new Error(`Comanda ${comandaId} não encontrada para compensação.`);
       const cancelada: Comanda = {
         ...comanda,
-        status: 'CANCELADO_COMPENSADO',
+        status: statusFinal,
         motivoCancelamento: motivo,
         atualizadoEm: agoraIso(),
       };
@@ -703,10 +746,10 @@ export const pedidoContext = {
 
     const res = await pool.query<ComandaRow>(
       `UPDATE comandas
-       SET status = 'CANCELADO_COMPENSADO', motivo_cancelamento = $2, atualizado_em = $3
+       SET status = $2, motivo_cancelamento = $3, atualizado_em = $4
        WHERE id = $1
-       RETURNING id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, criado_em, atualizado_em`,
-      [comandaId, motivo, agoraIso()]
+       RETURNING id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, codigo_retirada, criado_em, atualizado_em`,
+      [comandaId, statusFinal, motivo, agoraIso()]
     );
     if (!res.rows[0]) {
       throw new Error(`Comanda ${comandaId} não encontrada para compensação.`);
@@ -736,7 +779,7 @@ export const pedidoContext = {
 
     const [cmdRes, itensRes] = await Promise.all([
       pool.query<ComandaRow>(
-        `SELECT id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, criado_em, atualizado_em
+        `SELECT id, codigo, usuario_id, usuario_nome, total, observacao, status, correlation_id, motivo_cancelamento, codigo_retirada, criado_em, atualizado_em
          FROM comandas
          ORDER BY criado_em DESC`
       ),
