@@ -6,12 +6,12 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 | Item | Situação |
 |---|---|
-| Branch de trabalho | `feat/requisitos-ru-digital` (5 commits Conventional Commits) |
+| Branch de trabalho | `feat/requisitos-ru-digital` — BR-01 integrado via merge `406b4a5`; 9 commits à frente de `main` |
 | Publicação | fork `joaopbrites/gcc267-2026-02-desafio-01` (a conta não tem escrita no upstream) |
-| Pull request | [PR #1](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/pull/1) — aberto contra `main` |
-| Commits | `test:` → `feat:` → `fix(auth):` → `docs:` → `ci:` |
-| Working tree | limpo, exceto `docs/agentes/` (arquivos fornecidos pela equipe, deliberadamente não versionados) |
+| Pull request | [PR #1](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/pull/1) — aberto contra `main`; revisão humana pendente |
+| Working tree | limpa, exceto `docs/agentes/` (arquivos fornecidos pela equipe, deliberadamente não versionados) |
 | CI no GitHub | configurada no PR; ainda sem checks reportados na última consulta |
+| Worktrees | principal + `/tmp/opencode/ru-digital-br-01` (BR-01 integrado, aguardando brief primário de limpeza) |
 
 ## 2. O que foi entregue (com evidência)
 
@@ -24,20 +24,22 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | SAGA reordenada (D5) | Pedido → reserva → pagamento → confirmação/fila, com compensações | `fazerPedidoSaga.ts`, `saga.test.ts`, `saga-preparo-falha.test.ts` (falha forçada com mock) |
 | Codificação de retirada (RF-10/20) | código `RET-XXXXXXXX`, validação no balcão, retirada duplicada bloqueada | `pedido.ts`, `preparo.ts`, `retirada-cancelamento.test.ts`, `postgres-retirada.test.ts` |
 | Cancelamento do comensal (RF-08) | estorno + liberação de reserva + `CANCELADO_USUARIO`, prazo de 15 min | `cancelarPedidoSaga.ts` |
-| CQRS (RF-21/22) | event store, projeção `readmodel.pedidos`, endpoints BFF, replay | `src/server/readmodel/readModel.ts`, `readmodel.test.ts`, `postgres-readmodel.test.ts` |
+| CQRS (RF-21/22) | event store, projeção `readmodel.pedidos`, endpoints BFF, replay | `src/server/readmodel/`, `readmodel.test.ts`, `postgres-readmodel.test.ts` |
+| Mensageria (D4/BR-01) | RabbitMQ no Compose, exchange `topic` + DLQ, outbox nos 3 contextos, relay, `processed_messages` idempotente, replay preservado | `src/server/readmodel/{bus,rabbitBus,topologia,outbox,consumidor,messaging,projecao}.ts`, `mensageria.test.ts`, `postgres-outbox.test.ts`, ADR-010 |
 | Correção do bug de refresh/login | token no `sessionStorage`, restauração via `/api/auth/me`, Vite ignora arquivos de servidor | `src/api/client.ts`, `src/App.tsx`, `vite.config.ts`, E2E de regressão |
-| Evidências arquiteturais (D1/D2/D8) | ADRs 000–009, Event Storming, C4, teste de arquitetura, explicações D1–D8, licença, template de PR | `docs/adr/`, `docs/dominio/`, `docs/explicacoes/`, `src/server/__tests__/arquitetura.test.ts` |
+| Evidências arquiteturais (D1/D2/D8) | ADRs 000–012, Event Storming, C4, teste de arquitetura, explicações D1–D8, licença, template de PR | `docs/adr/`, `docs/dominio/`, `docs/explicacoes/`, `src/server/__tests__/arquitetura.test.ts` |
 | CI | lint + unit + SQL (3 Postgres) + build + E2E + badge | `.github/workflows/ci.yml`, `README.md` |
 
-### Suítes e resultados
+### Suítes e resultados (reproduzidas no worktree do BR-01 em 28/11/2026)
 
 | Comando | Resultado |
 |---|---|
 | `npm run lint` | ✅ |
-| `npm test` | 40 passaram, 7 SQL ignorados |
-| `npm run test:pg` | 7 passaram |
-| `npm run build` | ✅ |
+| `npm test` | 43 passaram, 9 SQL ignorados (sem `DATABASE_URL_*`) |
+| `npm run test:pg` (três `DATABASE_URL_*` exportadas) | 9 passaram (7 anteriores + 2 de outbox) |
+| `npm run build` | ✅ (execução anterior, código de build inalterado) |
 | `npm run test:e2e` | 4 passaram (porta 3100, instância isolada) |
+| `docker compose config -q` | ✅ (5 serviços declarados) |
 
 ## 3. Cobertura da especificação
 
@@ -48,17 +50,17 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | D1 — Fundação | ✅ | README, docs, licença, CI e ADR-000 |
 | D2 — Monólito modular | ✅ | módulos com API pública, teste de arquitetura, Event Storming e C4 |
 | D3 — Serviços e contratos | ⚠️ | banco por contexto e BFF prontos; falta OpenAPI, testes de contrato e serviços separados |
-| D4 — Mensageria | ❌ | eventos com envelope já existem, mas o barramento é em processo; falta RabbitMQ/Outbox/DLQ |
+| D4 — Mensageria | ✅ | RabbitMQ + outbox + idempotência + DLQ integrados em `406b4a5`; aguardando revisão humana do PR |
 | D5 — SAGA | ⚠️ | fluxo e compensações implementados; falta estado retomável após restart e todos os 6 cenários forçados |
-| D6 — CQRS/Event Sourcing | ⚠️ | read model e replay prontos; saldo da carteira ainda não é derivado por replay de eventos com snapshot |
+| D6 — CQRS/Event Sourcing | ⚠️ | read model agora alimentado por consumidor de eventos, com replay; saldo da carteira ainda não derivado por replay com snapshot |
 | D7 — Resiliência e observabilidade | ❌ | há simulação de falha e healthcheck único; falta circuit breaker, retry, logs JSON e Jaeger |
-| D8 — Entrega e operação | ⚠️ | CI e docs prontos; faltam Sonar/gitleaks, roteiro do caos e deploy reproduzível externo |
+| D8 — Entrega e operação | ⚠️ | CI e docs prontos; faltam Sonar/gitleaks e roteiro do caos |
 
 ### Requisitos funcionais (resumo)
 
 | Faixa | Situação |
 |---|---|
-| RF-01 a RF-03 (pratos, cardápio por data/refeição, preço por categoria) | ❌ — cardápio ainda é lista fixa com preço único |
+| RF-01 a RF-03 (pratos, cardápio por data/refeição, preço por categoria) | ❌ — cardápio ainda é lista fixa com preço único; ADR-012 aprovado para BR-02 |
 | RF-04 a RF-05 (consulta com vagas, escolha de data/refeição/turno/prato) | ⚠️ — turnos existem; falta data/refeição no pedido |
 | RF-06 (9 estados do pedido) | ⚠️ — 5 estados implementados; os demais vivem no read model/fila |
 | RF-07 a RF-10 (motivo, cancelamento, consulta, código) | ✅ (consulta em tempo quase real ainda usa a fila na UI) |
@@ -71,20 +73,20 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 | Faixa | Situação |
 |---|---|
-| RNF-01 / RNF-02 (subida e reprodutibilidade) | ✅/⚠️ — Compose sobe web + 3 bancos; não sobe broker nem observabilidade |
+| RNF-01 / RNF-02 (subida e reprodutibilidade) | ⚠️ — Compose sobe web + 3 bancos + RabbitMQ; falta Jaeger |
 | RNF-03 a RNF-05 (degradação, correlation-id em log, JSON logs) | ❌ — compensação funciona, mas BFF ainda não degrada e não há logs estruturados |
 | RNF-06 (segurança) | ⚠️ — segredos fora do Git, scrypt, RBAC; faltam gitleaks e checagem OWASP |
 | RNF-07 / RNF-08 (p95, cobertura 70%, Sonar) | ❌ — não medidos |
-| RNF-09 / RNF-10 (custo, config por env) | ✅ — `.env.example` pode ser ampliado com `SESSION_SECRET` |
+| RNF-09 / RNF-10 (custo, config por env) | ✅ — `.env.example` ampliado com `RABBITMQ_URL` |
 
 ## 4. O que falta — priorização
 
 | Ordem | Tarefa | Brief | Impacto |
 |---|---|---|---|
-| 1 | Integrar o PR #1 (revisão + merge) e garantir que a CI rode no GitHub | — | Desbloqueia branch-base limpa e delegação |
-| 2 | RabbitMQ + Outbox + `processed_messages` + DLQ, substituindo o barramento em processo | `docs/briefs/BR-01-mensageria-outbox.md` | D4; base para rastreio e degradação |
-| 3 | Circuit breaker, retry/timeout, health checks, logs JSON, Jaeger e roteiro do caos | `docs/briefs/BR-03-resiliencia-observabilidade.md` | D7 e teste do caos da apresentação |
-| 4 | Cardápio por data/refeição e preço por categoria | `docs/briefs/BR-02-cardapio-data-categoria.md` | RF-01 a RF-05 |
+| 1 | Revisão e integração do PR #1 no upstream (revisão humana) | — | Publicação final; a conta só tem escrita no fork |
+| 2 | ✅ BR-01 integrado: RabbitMQ + Outbox + `processed_messages` + DLQ | `docs/briefs/BR-01-mensageria-outbox.md` | D4 concluído; base para rastreio e degradação |
+| 3 | Circuit breaker, retry/timeout, health checks, logs JSON, Jaeger e roteiro do caos | `docs/briefs/BR-03-resiliencia-observabilidade.md` | D7 e teste do caos da apresentação (próxima tarefa) |
+| 4 | Cardápio por data/refeição e preço por categoria | `docs/briefs/BR-02-cardapio-data-categoria.md` | RF-01 a RF-05; ADR-012 aprovado |
 | 5 | Contratos OpenAPI e serviços implantáveis separadamente | a criar | D3 e rubrica "≥2 serviços" |
 | 6 | Recuperação da SAGA após reinício + 6 cenários de falha forçados | a criar | D5 completo |
 | 7 | Event Sourcing do saldo da carteira com snapshot | a criar | D6 completo |
@@ -97,10 +99,11 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 - **Permissão:** a conta `joaopbrites` tem apenas leitura no upstream; o PR saiu de um fork.
 - **Licença MIT:** escolhida para atender D1 — confirmar com a equipe.
-- **Decisões bloqueantes:** broker/garantia de entrega (BR-01) e política de resiliência (BR-03) exigem ADR aprovado antes da implementação.
+- **Decisões:** ADR-010 (broker/outbox), ADR-011 (resiliência leve) e ADR-012 (preço por categoria) aprovadas em 28/11/2026. Não há decisão técnica bloqueante para BR-03 e BR-02.
 - **Persona:** `docs/agentes/persona-arquiteto.md` descreve outro domínio (TastyIgniter/Laravel) e um arquivo de requisitos inexistente; a fonte de verdade adotada foi a especificação RU Digital.
 - **Ambiente:** app em `http://localhost:3000` (memória) e três PostgreSQL no Docker (5433/5434/5435) em execução durante os testes.
+- **Mensageria:** a validação ao vivo do Compose usou um override temporário de portas (15433-15435, 15672/15772, 13100) para não conflitar com os PostgreSQL já ativos; documentar se isso será necessário na vitrine. A ordem de consumo entre eventos de contextos diferentes pode divergir de `occurredAt`; o replay usa `occurredAt` e é determinístico.
 
 ## 6. Próximo passo recomendado
 
-Revisar e integrar o PR #1; em seguida executar BR-01 (mensageria), que destrava rastreio ponta a ponta, degradação do BFF e o teste do caos.
+Executar BR-03 (resiliência e observabilidade) em worktree exclusivo, a partir da branch de trabalho já com BR-01 integrado; em seguida BR-02 (cardápio/preço por categoria). A revisão humana do PR #1 e a marcação final de `Concluída` continuam pendentes.
