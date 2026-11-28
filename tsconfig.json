@@ -17,5 +17,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["vite/client", "node"]
   },
-  "include": ["src", "server.ts"]
+  "include": ["src", "server.ts", "e2e", "playwright.config.ts"]
 }

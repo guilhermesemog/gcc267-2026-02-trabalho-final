@@ -10,6 +10,8 @@ node_modules/
 dist/
 build/
 coverage/
+test-results/
+playwright-report/
 
 # Local tooling and OS files
 .vscode/
