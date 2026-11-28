@@ -27,5 +27,11 @@ CRITÉRIOS DE ACEITE:
 
 VALIDAÇÃO: leitura crítica do README e do roteiro; cadeia mínima `npm run lint && npm test && git diff --check`.
 
-STATUS: Aprovado — aguardando início
-REGISTRO DE EXECUÇÃO: preencher ao iniciar e ao terminar; usar `Implementada — aguardando revisão/integração` até revisão/merge.
+STATUS: Implementada — aguardando revisão/integração
+REGISTRO DE EXECUÇÃO:
+- Início: branch `work/br-14-roteiro-video`, worktree `/tmp/opencode/ru-digital-br-14`, criada da base aprovada `feat/requisitos-ru-digital` (cabb95a). Worktree limpo no início. Nenhuma alteração fora dos caminhos permitidos.
+- Arquivos alterados: `docs/videos/roteiro.md` (novo, sete blocos da Seção 9), `docs/caos/roteiro.md` (Seção 0 com os aliases da spec e aviso de que a entrega é vídeo), `README.md` (quickstart com `/pedidos`, `/bff/meus-pedidos`, `/cozinha/fila`, injeção `recusar`, links para o vídeo e correção do intervalo de ADRs), `.env.example` (cabeçalho de cobertura Compose/clientes e notas de portas/senhas), `docs/explicacoes/d8-entrega-e-operacao.md` (vídeo, limites aprovados e pendências), `docs/equipe.md` (arguição) e este brief.
+- Comandos/resultados: `npm run lint` OK (`tsc --noEmit` sem erros); `npm test` OK (28 arquivos e 133 testes aprovados; 10 arquivos/19 testes de PostgreSQL ignorados sem banco); `git diff --check` sem saída; `npx vitest run src/server/__tests__/saga-cenarios-forcados.test.ts -t 'mensagem duplicada'` OK (1 aprovado, 5 ignorados). Como o worktree não tinha `node_modules`, as dependências já declaradas foram instaladas com `npm install` (sem adicionar dependências); o `package-lock.json` gerado foi removido.
+- Decisões: nenhuma funcionalidade nova, nenhum segredo versionado e nenhuma dependência adicionada. O comando canônico `docker stop pagamento` foi mantido no roteiro, com o nome real do contêiner no Compose (`ru-digital-web-pagamento`) e o equivalente `docker compose stop web-pagamento` para reprodutibilidade. O bloco 5 usa `{"modo":"timeout"}` para evidenciar `/health/ready` 503, pois parar o contêiner não altera a flag local do núcleo; restaura `normal` ao final. Sem caos ao vivo e sem teste de carga.
+- Observações: validação feita por leitura crítica do README/roteiro e cadeia mínima verde. Nenhuma alteração em código, ADRs, `docs/agentes/` ou `docs/escopo-reduzido-oficial.md`; nenhum commit, merge, push ou limpeza de worktree.
+- Pendências: revisão de outro integrante e integração pelo orquestrador; a gravação efetiva do vídeo e a execução manual dos comandos com Docker ainda dependem da equipe (a validação automatizada não substitui a gravação). Deploy em provedor externo segue pendente de decisão humana, conforme ADR-016.

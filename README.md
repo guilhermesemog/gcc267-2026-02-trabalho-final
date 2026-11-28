@@ -52,6 +52,43 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
 
 ## Como rodar
 
+### Comece aqui: fluxo feliz e falha injetada (spec reduzida)
+
+Não é preciso login nem segredo: os caminhos da spec reduzida aceitam `comensalId` no cabeçalho.
+Com o Compose no ar (`docker compose up --build`, detalhes abaixo), rode em sequência:
+
+```bash
+# 1. gateway normal + pedido (202) + desfecho no read model + fila da cozinha
+curl -sS -X POST http://127.0.0.1:3000/admin/gateway/falha \
+  -H 'Content-Type: application/json' -d '{"modo":"normal"}'
+curl -i -sS -X POST http://127.0.0.1:3000/pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/bff/meus-pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/cozinha/fila
+
+# 2. falha injetada (sem débito): a SAGA libera a reserva e cancela o pedido
+curl -sS -X POST http://127.0.0.1:3000/admin/gateway/falha \
+  -H 'Content-Type: application/json' -d '{"modo":"recusar"}'
+curl -i -sS -X POST http://127.0.0.1:3000/pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/bff/meus-pedidos -H 'comensalId: aluno-01'
+# esperado: statusPedido CANCELADO, statusPagamento RECUSADO, statusPreparo liberado
+
+# 3. restaurar
+curl -sS -X POST http://127.0.0.1:3000/admin/gateway/falha \
+  -H 'Content-Type: application/json' -d '{"modo":"normal"}'
+```
+
+A resposta do `POST /pedidos` é sempre `202 { "pedidoId": "..." }`; o desfecho é consultado em
+`/bff/meus-pedidos`. Para ver a compensação nos logs (eventos `PagamentoRecusado`,
+`ReservaLiberada`, `PedidoCancelado` com o mesmo `correlationId`), deixe
+`docker compose logs -f web-nucleo web-pagamento web-preparo` aberto. O mapa completo entre os
+caminhos novos e os legados está na seção "Contratos mínimos da spec reduzida", mais abaixo.
+
+A apresentação final é em vídeo (sem caos ao vivo nem teste de carga): o
+[roteiro de gravação](docs/videos/roteiro.md) cobre os sete blocos da Seção 9 da spec, incluindo
+`docker stop pagamento` (com o nome real do contêiner no Compose), circuito aberto e o teste de
+mensagem duplicada. O aprofundamento manual de resiliência segue em
+[`docs/caos/roteiro.md`](docs/caos/roteiro.md).
+
 ### Opção 1: Sistema completo com Docker Compose (recomendado)
 
 Pré-condição: Docker com o plugin Compose v2. Da raiz do repositório:
@@ -246,6 +283,12 @@ Para ver a compensação: rode o vídeo/roteiro com `{"modo":"recusar"}` antes d
 
 ## Qualidade, segredos e deploy (D8)
 
+A entrega final é o [vídeo de apresentação](docs/videos/roteiro.md), com os sete blocos da Seção 9
+da spec: falha injetada com `recusar`, SAGA compensando, BFF degradado com circuito aberto e teste
+de mensagem duplicada. Não há caos ao vivo nem teste de carga; todo o simulacro é local e usa
+apenas serviços e credenciais de desenvolvimento. O `.env.example` lista todas as variáveis do
+Compose (portas, bancos, broker, URLs `PAGAMENTO_URL`/`PREPARO_URL`, timeouts e modo do gateway).
+
 O badge no topo aponta para o workflow [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
 Em cada push/PR para `main` a CI executa, na ordem: verificação da documentação obrigatória,
 `npm run lint`, `npm test`, `npm run test:coverage` (gate de 70% nas regras de domínio, com
@@ -278,9 +321,10 @@ pendente de escolha de conta/provedor; a forma reproduzível de operar o sistema
 
 - [`docs/visao-produto.md`](docs/visao-produto.md) — problema, público-alvo e transação distribuída
 - [`docs/equipe.md`](docs/equipe.md) — integrantes e organização do time
-- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 012)
+- [`docs/adr/`](docs/adr/) — registro das decisões arquiteturais (ADR-000 a 019)
 - [`docs/dominio/`](docs/dominio/) — Event Storming e diagramas C4 (níveis 1 e 2)
 - [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
+- [`docs/videos/roteiro.md`](docs/videos/roteiro.md) — roteiro de gravação do vídeo final (D8)
 - [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários
 - [`docs/progresso.md`](docs/progresso.md) — entregas, evidências, cobertura da rubrica e pendências
 - [`docs/abordagem-tdd.md`](docs/abordagem-tdd.md) — metodologia TDD, camadas de teste e histórico incremental vermelho → verde

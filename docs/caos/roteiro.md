@@ -4,6 +4,38 @@ Objetivo: provar, com serviços externos simulados, que uma falha do Pagamento �
 pela SAGA, que o BFF responde degradado sem `500`, que os health checks separam os contextos
 e que um trace cobre a SAGA completa no Jaeger. Nenhuma dependência nova é necessária.
 
+> **D8 / BR-14:** a apresentação final é em **vídeo** ([roteiro completo](../videos/roteiro.md)),
+> sem caos ao vivo e sem teste de carga. Este arquivo continua sendo o aprofundamento manual do
+> D7; para a gravação, use os aliases da spec reduzida da Seção 0 abaixo. Nenhuma credencial real
+> é usada — o gateway é simulado e os modos são `normal`, `recusar` e `timeout`.
+
+## 0. Aliases da spec reduzida (caminhos usados no vídeo)
+
+Os quatro caminhos exigidos pela spec são aliases das rotas `/api/...` ([ADR-017](../adr/0017-contratos-minimos-e-aliases.md)):
+
+| Spec reduzida | Legada equivalente | Uso neste roteiro |
+|---|---|---|
+| `POST /pedidos` | `POST /api/saga/fazer-pedido` | criar pedido (202 + `pedidoId`) |
+| `GET /bff/meus-pedidos` | `GET /api/bff/meus-pedidos` | ler desfecho/read model |
+| `GET /cozinha/fila` | `GET /api/preparo/fila` | ver a fila da cozinha |
+| `POST /admin/gateway/falha` | `POST /api/pagamento/simulacao-falha` | injetar `normal`/`recusar`/`timeout` |
+
+Sequência mínima do fluxo feliz (sem token, `comensalId` no cabeçalho):
+
+```bash
+curl -sS -X POST http://127.0.0.1:3000/admin/gateway/falha \
+  -H 'Content-Type: application/json' -d '{"modo":"normal"}'
+curl -i -sS -X POST http://127.0.0.1:3000/pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/bff/meus-pedidos -H 'comensalId: aluno-01'
+curl -sS http://127.0.0.1:3000/cozinha/fila
+```
+
+Para a compensação visível no vídeo, troque o primeiro comando por `{"modo":"recusar"}` antes do
+`POST /pedidos` e confira no read model: `statusPedido: CANCELADO`, `statusPagamento: RECUSADO`,
+`statusPreparo: liberado`, sem débito e, portanto, sem estorno. Restaure com `{"modo":"normal"}`.
+As seções abaixo detalham a mesma falha com o circuito do Pagamento (`timeout`/indisponibilidade),
+inclusive o trace no Jaeger.
+
 ## Pré-condições
 
 ```bash
