@@ -19,6 +19,7 @@ import { registrarRotasSaga } from '../routes/saga';
 import {
   registrarAdminGatewaySpecMinima,
   registrarAliasesSpecMinima,
+  registrarFilaSpecMinima,
 } from '../routes/specMinima';
 import { initReadModel } from '../readmodel/readModel';
 import {
@@ -92,6 +93,8 @@ export async function criarApp(options: CriarAppOptions = {}): Promise<Express> 
     registrarAdminGatewaySpecMinima(app);
   } else {
     registrarRotasPreparo(app);
+    // ADR-018: o dono da fila também expõe o alias mínimo da spec reduzida.
+    registrarFilaSpecMinima(app);
   }
 
   // Tratamento de JSON malformado e erros internos inesperados em rotas /api/*

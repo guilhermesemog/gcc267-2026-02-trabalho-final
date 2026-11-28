@@ -57,3 +57,30 @@ Implementado somente o Pagamento (o Preparo fica para task posterior):
   healthcheck do serviço; `web-pagamento` não recebe a URL (evita chamada a si mesmo).
 - Limitação transitória registrada: os processos ainda carregam todos os contextos (ADR-014) e
   as consultas de saúde/BFF usam a flag local, que no Compose lê o mesmo banco do Pagamento.
+
+## Registro de implementação (BR-12 — 28/11/2026)
+
+Implementado o Preparo como serviço HTTP, completando a opção 1 para os dois serviços:
+
+- `src/server/clients/preparo.ts`: cliente HTTP com `PREPARO_URL` / `PREPARO_TIMEOUT_MS`. Reserva
+  (`pedidoId` como chave idempotente), liberação, confirmação, consulta de reserva, enfileiramento e
+  fila usam a API do serviço; sem a URL, as funções locais continuam valendo. `X-Correlation-Id`
+  é propagado em todas as chamadas.
+- `src/server/routes/preparo.ts`: API interna `POST /internal/preparo/reservar`,
+  `POST /internal/preparo/liberar`, `POST /internal/preparo/confirmar`,
+  `GET /internal/preparo/reserva/:pedidoId`, `POST /internal/preparo/enfileirar` e
+  `GET /internal/preparo/fila`, descritas em `contracts/preparo.json`. As rotas delegam ao
+  `preparoContext`: capacidade, expiração e idempotência não foram reescritas.
+- `src/server/saga/fazerPedidoSaga.ts` e `src/server/routes/specMinima.ts`: passos do Preparo e o
+  alias `/cozinha/fila` usam o cliente quando a URL existe. `liberar` tem circuito próprio para
+  que a compensação não seja bloqueada pela reserva; a fila também tem circuito separado.
+  Eventos via outbox, checkpoints e a orquestração da SAGA permanecem no Núcleo.
+- `docker-compose.yml`: `web-nucleo` aponta para `http://web-preparo:3000`, espera o healthcheck
+  do serviço e não repassa a URL a `web-preparo` (evita chamada a si mesmo). `.env.example` documenta
+  as duas variáveis; `README.md` registra o modo HTTP.
+- ADR-019: `opossum` também protege as chamadas ao Preparo, com timeout explícito e retry somente
+  nas operações idempotentes (reserva/liberação/confirmação); enfileirar não tem retry para não
+  duplicar a entrada da fila.
+- Limitação transitória mantida: os processos seguem carregando todos os contextos (ADR-014), e
+  consultas fora da SAGA (painel de turno e cancelamento pelo comensal) ainda usam o contexto local,
+  que no Compose lê o mesmo banco do Preparo. A extração é progressiva, não um isolamento total.

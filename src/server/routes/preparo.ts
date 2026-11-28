@@ -1,7 +1,43 @@
 import { Express } from 'express';
 import { StatusPreparo } from '../../types/ru';
+import type { EntradaEnfileirarHttp, EntradaReservaHttp } from '../clients/preparo';
 import { preparoContext } from '../contexts/preparo';
 import { AuthenticatedRequest, requireAuth, requireRole } from '../http/autenticacao';
+
+/** ADR-018: validação das chamadas de serviço para serviço (Núcleo → Preparo). */
+function textoValido(valor: unknown): valor is string {
+  return typeof valor === 'string' && valor.trim().length > 0;
+}
+
+function entradaReservaValida(entrada: unknown): entrada is EntradaReservaHttp {
+  const valor = entrada as Partial<EntradaReservaHttp> | null;
+  return (
+    !!valor &&
+    typeof valor === 'object' &&
+    textoValido(valor.pedidoId) &&
+    textoValido(valor.correlationId) &&
+    (valor.turnoId === undefined || textoValido(valor.turnoId))
+  );
+}
+
+function entradaPedidoValida(entrada: unknown): entrada is { pedidoId: string; correlationId: string } {
+  const valor = entrada as { pedidoId?: unknown; correlationId?: unknown } | null;
+  return (
+    !!valor && typeof valor === 'object' && textoValido(valor.pedidoId) && textoValido(valor.correlationId)
+  );
+}
+
+function entradaEnfileirarValida(entrada: unknown): entrada is EntradaEnfileirarHttp {
+  const valor = entrada as Partial<EntradaEnfileirarHttp> | null;
+  return (
+    !!valor &&
+    typeof valor === 'object' &&
+    [valor.codigoPedido, valor.comandaId, valor.usuarioId, valor.usuarioNome, valor.correlationId].every(
+      textoValido
+    ) &&
+    Array.isArray(valor.itens)
+  );
+}
 
 /** Contexto Preparo: rotas inalteradas, montadas somente no perfil `preparo`. */
 export function registrarRotasPreparo(app: Express): void {
@@ -104,5 +140,74 @@ export function registrarRotasPreparo(app: Express): void {
       const msg = err instanceof Error ? err.message : 'Não foi possível concluir a retirada.';
       return res.status(status).json({ error: msg, code });
     }
+  });
+
+  // ADR-018 (BR-12): API interna do serviço Preparo. `pedidoId` é a chave de
+  // idempotência da reserva; nenhuma outra regra de domínio é reescrita aqui.
+  app.post('/internal/preparo/reservar', async (req, res) => {
+    if (!entradaReservaValida(req.body)) {
+      return res.status(400).json({ error: 'Dados de reserva inválidos.', code: 'RESERVA_INVALIDA' });
+    }
+    try {
+      return res.json(await preparoContext.reservarPorcao(req.body));
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Falha ao reservar a porção.',
+        code: 'ERRO_RESERVA',
+      });
+    }
+  });
+
+  app.post('/internal/preparo/liberar', async (req, res) => {
+    if (!entradaPedidoValida(req.body)) {
+      return res.status(400).json({ error: 'Dados de liberação inválidos.', code: 'LIBERACAO_INVALIDA' });
+    }
+    try {
+      return res.json({ liberada: await preparoContext.liberarReserva(req.body.pedidoId) });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Falha ao liberar a reserva.',
+        code: 'ERRO_LIBERACAO',
+      });
+    }
+  });
+
+  app.post('/internal/preparo/confirmar', async (req, res) => {
+    if (!entradaPedidoValida(req.body)) {
+      return res.status(400).json({ error: 'Dados de confirmação inválidos.', code: 'CONFIRMACAO_INVALIDA' });
+    }
+    try {
+      return res.json({ confirmada: await preparoContext.confirmarReserva(req.body.pedidoId) });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Falha ao confirmar a reserva.',
+        code: 'ERRO_CONFIRMACAO',
+      });
+    }
+  });
+
+  app.get('/internal/preparo/reserva/:pedidoId', async (req, res) => {
+    const reserva = await preparoContext.obterReserva(String(req.params.pedidoId));
+    return reserva
+      ? res.json(reserva)
+      : res.status(404).json({ error: 'Reserva não encontrada.', code: 'RESERVA_NAO_ENCONTRADA' });
+  });
+
+  app.post('/internal/preparo/enfileirar', async (req, res) => {
+    if (!entradaEnfileirarValida(req.body)) {
+      return res.status(400).json({ error: 'Dados de enfileiramento inválidos.', code: 'ENFILEIRAMENTO_INVALIDO' });
+    }
+    try {
+      return res.status(201).json(await preparoContext.enfileirarPedido(req.body));
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Falha ao enfileirar o pedido.',
+        code: 'ERRO_ENFILEIRAMENTO',
+      });
+    }
+  });
+
+  app.get('/internal/preparo/fila', async (_req, res) => {
+    res.json({ fila: await preparoContext.listarFila() });
   });
 }

@@ -1,10 +1,17 @@
 import { Express } from 'express';
 import { isModoFalhaGateway } from '../../types/ru';
 import { obterPerfilHttp, urlPagamento } from '../clients/pagamento';
+import {
+  circuitoFilaHttp,
+  listarFilaHttp,
+  urlPreparo,
+} from '../clients/preparo';
 import { authContext } from '../auth/authContext';
 import { pagamentoContext } from '../contexts/pagamento';
 import { executarComContextoPedido } from '../contexts/pedido';
 import { preparoContext } from '../contexts/preparo';
+import { obterContexto, log } from '../db/observabilidade';
+import { TIMEOUT_PADRAO_MS, withTimeout } from '../db/resiliencia';
 import { obterMeusPedidosBff } from '../readmodel/bff';
 import { executarFazerPedidoSaga } from '../saga/fazerPedidoSaga';
 
@@ -51,6 +58,36 @@ export function registrarAdminGatewaySpecMinima(app: Express): void {
   });
 }
 
+/**
+ * ADR-018 (BR-12): alias `/cozinha/fila` da spec reduzida. No Núcleo, com
+ * `PREPARO_URL`, a fila vem da API do serviço; sem a URL permanece local. O mesmo
+ * alias é montado no perfil `preparo`, onde a variável não existe (dono da fila).
+ */
+export function registrarFilaSpecMinima(app: Express): void {
+  app.get('/cozinha/fila', async (_req, res) => {
+    try {
+      const correlationId = obterContexto()?.correlationId;
+      const fila = urlPreparo()
+        ? await circuitoFilaHttp.executar(() =>
+            withTimeout(
+              () => listarFilaHttp(correlationId),
+              TIMEOUT_PADRAO_MS,
+              'preparo.listarFila'
+            )
+          )
+        : await preparoContext.listarFila();
+      return res.json({ fila });
+    } catch (err) {
+      log('warn', 'cozinha.fila.indisponivel', {
+        motivo: err instanceof Error ? err.message : String(err),
+      });
+      return res
+        .status(503)
+        .json({ error: 'Fila da cozinha indisponível.', code: 'PREPARO_INDISPONIVEL' });
+    }
+  });
+}
+
 /** Quatro aliases da spec reduzida, montados no perfil núcleo (entrada única). */
 export function registrarAliasesSpecMinima(app: Express): void {
   registrarAdminGatewaySpecMinima(app);
@@ -91,7 +128,5 @@ export function registrarAliasesSpecMinima(app: Express): void {
     res.json(await obterMeusPedidosBff(comensalId));
   });
 
-  app.get('/cozinha/fila', async (_req, res) => {
-    res.json({ fila: await preparoContext.listarFila() });
-  });
+  registrarFilaSpecMinima(app);
 }
