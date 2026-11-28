@@ -6,12 +6,12 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 | Item | Situação |
 |---|---|
-| Branch de trabalho | `feat/requisitos-ru-digital` — BR-01, BR-03, BR-02, BR-05, BR-06 e BR-07 integrados (último merge `cd23991`); commits publicados no fork |
+| Branch de trabalho | `feat/requisitos-ru-digital` — BR-01, BR-03, BR-02, BR-05, BR-06, BR-07 e BR-08 integrados (último merge `acacf9d`); commits publicados no fork |
 | Publicação | fork `joaopbrites/gcc267-2026-02-desafio-01` — PR #1 atualizado com os pushes |
 | Pull request | [PR #1](https://github.com/guilhermesemog/gcc267-2026-02-trabalho-final/pull/1) — aberto contra `main`; revisão humana pendente |
 | Working tree | limpa, exceto `docs/agentes/` (arquivos fornecidos pela equipe, deliberadamente não versionados) |
-| CI no GitHub | configurada no PR; ainda sem checks reportados na última consulta |
-| Worktrees | principal + `/tmp/opencode/ru-digital-br-07` (BR-07 integrado, aguardando brief primário de limpeza) |
+| CI no GitHub | configurada com lint, unit, cobertura, SQL, build, E2E, gitleaks e job Sonar opcional; ainda sem checks reportados na última consulta |
+| Worktrees | principal + `/tmp/opencode/ru-digital-br-08` (BR-08 integrado, aguardando brief primário de limpeza) |
 
 ## 2. O que foi entregue (com evidência)
 
@@ -30,19 +30,20 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | Mensageria (D4/BR-01) | RabbitMQ no Compose, exchange `topic` + DLQ, outbox nos 3 contextos, relay, `processed_messages` idempotente, replay preservado | `src/server/readmodel/{bus,rabbitBus,topologia,outbox,consumidor,messaging,projecao}.ts`, `mensageria.test.ts`, `postgres-outbox.test.ts`, ADR-010 |
 | Resiliência e observabilidade (D7/BR-03) | timeout/retry idempotente, circuit breaker do Pagamento, `/health/live` e `/health/ready`, logs JSON, spans OTLP/HTTP ao Jaeger, BFF degradado | `src/server/db/{resiliencia,observabilidade}.ts`, `src/server/readmodel/bff.ts`, `docs/caos/roteiro.md`, 6 suítes, ADR-011 |
 | Correção do bug de refresh/login | token no `sessionStorage`, restauração via `/api/auth/me`, Vite ignora arquivos de servidor | `src/api/client.ts`, `src/App.tsx`, `vite.config.ts`, E2E de regressão |
-| Evidências arquiteturais (D1/D2/D8) | ADRs 000–015, Event Storming, C4, teste de arquitetura, explicações D1–D9, licença, template de PR | `docs/adr/`, `docs/dominio/`, `docs/explicacoes/`, `src/server/__tests__/arquitetura.test.ts` |
-| CI | lint + unit + SQL (3 Postgres) + build + E2E + badge | `.github/workflows/ci.yml`, `README.md` |
+| Evidências arquiteturais (D1/D2/D8) | ADRs 000–016, Event Storming, C4, teste de arquitetura, explicações D1–D9, licença, template de PR | `docs/adr/`, `docs/dominio/`, `docs/explicacoes/`, `src/server/__tests__/arquitetura.test.ts` |
+| CI/CD e cobertura (D8/BR-08) | cobertura com gate de 70%, gitleaks, job Sonar opcional por secret, README reproduzível | `.github/workflows/ci.yml`, `vitest.config.ts`, `package.json`, `README.md`, ADR-016 |
 
-### Suítes e resultados (reproduzidas no worktree do BR-07 em 28/11/2026)
+### Suítes e resultados (reproduzidas no worktree do BR-08 em 28/11/2026)
 
 | Comando | Resultado |
 |---|---|
 | `npm run lint` | ✅ |
-| `npm test` | 98 passaram, 15 SQL ignorados (sem `DATABASE_URL_*`) |
+| `npm test` | 108 passaram, 15 SQL ignorados (sem `DATABASE_URL_*`) |
+| `npm run test:coverage` | 108 passaram; contexts 79,84% linhas / 72,88% branches / 95,65% funções; saga 91,95% linhas / 79,23% branches / 100% funções; total 82,79% — gate de 70% atendido |
 | `npm run test:pg` (3 PostgreSQL limpos e isolados, portas 15433-15435) | 15 passaram |
 | `npm run test:e2e` | 10 passaram (porta 3100, instância isolada) |
 | `npm run build` | ✅ |
-| `docs/caos/roteiro.md` | executado no BR-03: readiness 503 com Pagamento degradado, saga compensou, BFF 200 degradado, circuito abriu na 5ª falha, trace único no Jaeger |
+| `git diff --check` | ✅ |
 
 ## 3. Cobertura da especificação
 
@@ -57,7 +58,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | D5 — SAGA | ✅ | estado retomável em `saga_pedido` e seis cenários forçados; aguardando revisão humana |
 | D6 — CQRS/Event Sourcing | ✅ | read model por eventos + replay; carteira event-sourced com snapshot e replay por API; aguardando revisão humana |
 | D7 — Resiliência e observabilidade | ✅ | circuit breaker, retry/timeout, health checks, logs JSON, BFF degradado e Jaeger; aguardando revisão humana |
-| D8 — Entrega e operação | ⚠️ | CI e roteiro do caos prontos; faltam Sonar/gitleaks e deploy reproduzível externo |
+| D8 — Entrega e operação | ✅ | CI com cobertura/gitleaks/Sonar opcional, README reproduzível e roteiro do caos; deploy externo pendente de decisão humana |
 
 ### Requisitos funcionais (resumo)
 
@@ -78,8 +79,8 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 |---|---|
 | RNF-01 / RNF-02 (subida e reprodutibilidade) | ✅ — Compose sobe três web, 3 bancos, RabbitMQ e Jaeger; README documenta override de portas |
 | RNF-03 a RNF-05 (degradação, correlation-id em log, JSON logs) | ✅ — compensação, BFF degradado, logs JSON e trace ponta a ponta no Jaeger (versão leve, sem SDK) |
-| RNF-06 (segurança) | ⚠️ — segredos fora do Git, scrypt, RBAC; faltam gitleaks e checagem OWASP |
-| RNF-07 / RNF-08 (p95, cobertura 70%, Sonar) | ❌ — não medidos |
+| RNF-06 (segurança) | ✅ na CI — gitleaks + segredos apenas em GitHub Secrets; checagem OWASP manual não formalizada |
+| RNF-07 / RNF-08 (p95, cobertura 70%, Sonar) | ⚠️ — cobertura 82,79% e Sonar configurado por secret; p95 não medido |
 | RNF-09 / RNF-10 (custo, config por env) | ✅ — `.env.example` ampliado com `RABBITMQ_URL`, `TRACING_ENABLED` e variáveis de perfil |
 
 ## 4. O que falta — priorização
@@ -93,8 +94,9 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 | 5 | ✅ BR-05 integrado: `saga_pedido`, retomada e seis cenários forçados | `docs/briefs/BR-05-saga-recuperacao-falhas.md` | D5 concluído |
 | 6 | ✅ BR-06 integrado: contratos OpenAPI e implantação por perfis | `docs/briefs/BR-06-contratos-perfis-servico.md` | D3 concluído |
 | 7 | ✅ BR-07 integrado: Event Sourcing da carteira com snapshot e replay | `docs/briefs/BR-07-event-sourcing-carteira.md` | D6 concluído |
-| 8 | SonarCloud, gitleaks, cobertura e deploy reproduzível | `docs/briefs/BR-08-cicd-cobertura.md` | D8 completo — próxima tarefa; ADR-016 aprovado |
-| 9 | Notificação simulada (bônus) e meios externos/falha injetável rica | a criar (novo brief) | RF-23 e RF-11..14 |
+| 8 | ✅ BR-08 integrado: cobertura, gitleaks, Sonar opcional e README | `docs/briefs/BR-08-cicd-cobertura.md` | D8 concluído |
+| 9 | Notificação simulada (RF-23), meios externos/falha injetável rica (RF-11..14) e estados extras do pedido (RF-06) | a criar (novo brief) | Bônus e refinamentos; exigem decisão de provedor/comportamento |
+| 10 | Deploy externo em camada gratuita e ativação do SonarCloud | — | Dependem de conta/provedor/token decididos por humano |
 
 `docs/briefs/BR-04-evidencias-arquitetura.md` está implementado e aguardando revisão/integração.
 
@@ -102,7 +104,7 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 
 - **Permissão:** a conta `joaopbrites` tem apenas leitura no upstream; o PR saiu de um fork.
 - **Licença MIT:** escolhida para atender D1 — confirmar com a equipe.
-- **Decisões:** ADR-010 a 016 aprovadas (a 016 define Sonar por secret, cobertura com `@vitest/coverage-v8`, gitleaks e README reproduzível). Item 9 exige decisão sobre providers simulados.
+- **Decisões:** ADR-010 a 016 aprovadas. Itens 9 e 10 exigem decisões humanas (provedor de notificação/meios externos, conta SonarCloud e plataforma de deploy).
 - **Persona:** `docs/agentes/persona-arquiteto.md` descreve outro domínio (TastyIgniter/Laravel) e um arquivo de requisitos inexistente; a fonte de verdade adotada foi a especificação RU Digital.
 - **Ambiente:** app em `http://localhost:3000` (memória) e três PostgreSQL no Docker (5433/5434/5435); validações com Compose usaram override temporário, sem tocar nos containers pré-existentes.
 - **Mensageria:** ordem de consumo entre eventos de contextos diferentes pode divergir de `occurredAt`; o replay é determinístico.
@@ -111,7 +113,8 @@ Este documento consolida **o que já foi entregue**, **as evidências** e **o qu
 - **Implantação (ADR-014):** contextos seguem carregados em todos os processos; comunicação entre eles ainda é em processo — "implantável sozinho" é container independente, não isolamento total.
 - **Testes SQL:** as `DATABASE_URL_*` devem ser escopadas somente a `test:pg` e apontar para bancos limpos; contra os bancos pré-existentes, 2 testes falham por capacidade de turno já esgotada (estado acumulado, não regressão).
 - **Carteira (ADR-015):** migração idempotente de `snapshot_evento_id`/`ledger.seq`; replay do saldo não reescreve `transacoes_carteira`.
+- **Cobertura (ADR-016):** gate em `contexts/**` e `saga/**`; `bun.lock` não foi regenerado (bun indisponível), a CI usa `npm install`.
 
-## 6. Próximo passo recomendado
+## 6. Estado final da rodada
 
-Executar BR-08 (D8 — cobertura, gitleaks, Sonar por secret e README reproduzível), com ADR-016 aprovado e brief pronto. A revisão humana do PR #1 e a marcação final de `Concluída` nos briefs continuam pendentes.
+Os oito briefs da sequência aprovada estão implementados, revisados, integrados e publicados no fork. A marcação de `Concluída` nos briefs e o merge do PR #1 no upstream dependem da **revisão humana**, conforme a persona. O que resta de produto é bônus/refinamento (RF-06, RF-11..14, RF-23) e decisões externas (SonarCloud e deploy).
