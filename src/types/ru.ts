@@ -243,8 +243,52 @@ export interface ExecucaoSaga {
   comandaId: string;
   codigoPedido: string;
   valorTotal: number;
-  statusFinal: 'CONCLUIDA' | 'COMPENSADA';
+  statusFinal: 'CONCLUIDA' | 'COMPENSADA' | 'AGUARDANDO';
   motivoFalha?: string;
   etapas: EtapaSaga[];
   criadoEm: string;
+}
+
+/** ADR-013: máquina de estados persistida da SAGA de fazer pedido (distinta da auditoria). */
+export type EstadoSagaPedido =
+  | 'INICIADA'
+  | 'RESERVANDO'
+  | 'COBRANDO'
+  | 'CONFIRMANDO'
+  | 'CONCLUIDA'
+  | 'COMPENSANDO'
+  | 'COMPENSADA'
+  | 'FALHOU'
+  | 'AGUARDANDO';
+
+/** Dados necessários para reexecutar um passo com as mesmas chaves idempotentes. */
+export interface DadosSagaPedido {
+  correlationId: string;
+  usuarioId: string;
+  usuarioNome: string;
+  comanda: Comanda;
+  itens: ItemComanda[];
+  total: number;
+  observacao?: string;
+  turnoId?: string;
+  reserva?: Reserva;
+  /** Compensação de um passo já cobrado precisa estornar; evita reestorno duplicado. */
+  cobrancaAprovada?: boolean;
+}
+
+export interface PayloadSagaPedido {
+  dados: DadosSagaPedido;
+  etapas: EtapaSaga[];
+}
+
+export interface RegistroSagaPedido {
+  pedidoId: string;
+  correlationId: string;
+  estado: EstadoSagaPedido;
+  passoAtual?: string;
+  tentativas: number;
+  payload: PayloadSagaPedido;
+  motivo?: string;
+  criadoEm: string;
+  atualizadoEm: string;
 }

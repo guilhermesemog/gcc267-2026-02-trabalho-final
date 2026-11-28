@@ -30,6 +30,7 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
   1. **Pedido**: valida itens, quantidades e disponibilidade e registra a comanda como `PENDENTE`.
   2. **Pagamento**: realiza o débito atômico na carteira do usuário. Se houver saldo insuficiente (`HTTP 422`) ou indisponibilidade do serviço (`HTTP 503`), a SAGA compensa automaticamente cancelando a comanda (`CANCELADO_COMPENSADO`) sem enviar o pedido para a cozinha.
   3. **Preparo**: enfileira o pedido na cozinha e confirma a comanda (`CONFIRMADO`). Caso a etapa de preparo falhe após o débito, a SAGA executa compensação dupla: estorna o valor na carteira (`ESTORNO_COMPENSACAO`) e cancela a comanda.
+ 4. **Retomada (ADR-013)**: `saga_pedido` persiste estado, passo e tentativas antes de cada chamada a outro contexto; execuções não terminais são retomadas no bootstrap e por `POST /api/saga/retomar` (somente gestão), com no máximo 3 retomadas e sem duplicar cobrança, reserva ou eventos.
 - **Tratamento de erros e integridade de estado**:
   - As rotas retornam códigos HTTP semânticos (`400`, `401`, `403`, `404`, `409`, `422`, `503`) com mensagens claras e detalhamento no frontend.
   - Operações com falha não alteram indevidamente saldos, cardápio, fila de preparo ou rascunho da comanda do aluno (incluindo preservação do carrinho e da mensagem de erro em caso de saldo insuficiente).

@@ -1,5 +1,12 @@
 import { Pool } from 'pg';
-import { EtapaSaga, ExecucaoSaga, ResultadoCobranca } from '../../types/ru';
+import {
+  Comanda,
+  DadosSagaPedido,
+  EstadoSagaPedido,
+  EtapaSaga,
+  ExecucaoSaga,
+  ResultadoCobranca,
+} from '../../types/ru';
 import { pagamentoContext } from '../contexts/pagamento';
 import { pedidoContext } from '../contexts/pedido';
 import { preparoContext } from '../contexts/preparo';
@@ -16,18 +23,34 @@ import {
 import { getContextPool, waitForPoolReady } from '../db/pools';
 import {
   CircuitBreaker,
+  CircuitOpenError,
   ErroTransiente,
   retry,
   withTimeout,
   TIMEOUT_PADRAO_MS,
 } from '../db/resiliencia';
-import { publicarEvento } from '../readmodel/readModel';
+import { EventoInput, publicarEvento } from '../readmodel/readModel';
+import {
+  gravarSagaPedido,
+  initSagaPedidoStore,
+  listarSagasPendentes,
+  obterSagaPedido,
+} from './sagaPedidoStore';
 
 /**
  * D7/ADR-011: circuit breaker do Pagamento (5 falhas consecutivas / 30 s / 1 sonda).
  * Compartilhado com /health/ready e com o BFF para sinalizar degradação.
  */
 export const circuitoPagamento = new CircuitBreaker({ nome: 'pagamento' });
+
+/** ADR-013: limite de retomadas por execução e ID determinístico dos eventos da SAGA. */
+export const MAX_RETOMADAS = 3;
+
+export function eventoIdSaga(correlationId: string, tipo: string): string {
+  return `${correlationId}:${tipo}`;
+}
+
+type CobrancaComResiliencia = ResultadoCobranca & { circuitoAberto?: boolean };
 
 /**
  * Cobrança com timeout + retry somente em falha transitória e circuit breaker.
@@ -40,7 +63,7 @@ async function cobrarComResiliencia(input: {
   paymentAttemptId: string;
   valor: number;
   correlationId: string;
-}): Promise<ResultadoCobranca> {
+}): Promise<CobrancaComResiliencia> {
   const span = iniciarSpan('pagamento.cobrarPedido');
   definirOrderId(input.codigoPedido);
   try {
@@ -62,8 +85,9 @@ async function cobrarComResiliencia(input: {
     );
   } catch (err) {
     const motivo = err instanceof Error ? err.message : 'Pagamento indisponível.';
-    log('warn', 'pagamento.circuito', { motivo });
-    return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo };
+    const circuitoAberto = err instanceof CircuitOpenError;
+    log('warn', 'pagamento.circuito', { motivo, circuitoAberto });
+    return { ok: false, codigoErro: 'SERVICO_INDISPONIVEL', motivo, circuitoAberto };
   } finally {
     await finalizarSpan(span);
   }
@@ -239,9 +263,12 @@ async function salvarExecucaoNoBanco(pool: Pool, execucao: ExecucaoSaga): Promis
   }
 }
 
-export async function initSagaStore(): Promise<void> {
+export async function initSagaStore(): Promise<{
+  retomarSagasPendentes: typeof retomarSagasPendentes;
+}> {
+  await initSagaPedidoStore();
   const pool = getContextPool('pedido');
-  if (!pool) return;
+  if (!pool) return { retomarSagasPendentes };
 
   await waitForPoolReady(pool, 'pedido');
   const client = await pool.connect();
@@ -290,6 +317,7 @@ export async function initSagaStore(): Promise<void> {
       await salvarExecucaoNoBanco(pool, exec);
     }
   }
+  return { retomarSagasPendentes };
 }
 
 export async function listarExecucoesSaga(): Promise<ExecucaoSaga[]> {
@@ -353,18 +381,401 @@ async function gerarCorrelationId(): Promise<string> {
 async function registrarExecucao(execucao: ExecucaoSaga): Promise<void> {
   const pool = getContextPool('pedido');
   if (!pool) {
-    execucoesSagaStore.unshift(execucao);
+    const indice = execucoesSagaStore.findIndex(
+      (item) => item.correlationId === execucao.correlationId
+    );
+    if (indice >= 0) execucoesSagaStore[indice] = execucao;
+    else execucoesSagaStore.unshift(execucao);
     return;
   }
+  // A auditoria acompanha a máquina de estados: um AGUARDANDO vira CONCLUIDA/COMPENSADA na retomada.
+  await pool.query(
+    `UPDATE saga.execucoes SET status_final = $2, motivo_falha = $3 WHERE correlation_id = $1`,
+    [execucao.correlationId, execucao.statusFinal, execucao.motivoFalha ?? null]
+  );
   await salvarExecucaoNoBanco(pool, execucao);
 }
 
-async function executarFazerPedidoSagaInterno(input: {
+interface EntradaSaga {
   usuarioId: string;
   itens: Array<{ refeicaoId: string; quantidade: number }>;
   observacao?: string;
   turnoId?: string;
-}) {
+}
+
+interface ContextoSaga {
+  dados: DadosSagaPedido;
+  etapas: EtapaSaga[];
+  tentativas: number;
+}
+
+type CodigoErroSaga =
+  | 'SEM_VAGAS'
+  | 'TURNO_NAO_ENCONTRADO'
+  | 'SERVICO_INDISPONIVEL'
+  | 'SALDO_INSUFICIENTE'
+  | 'ESTORNADO';
+
+const agoraIso = () => new Date().toISOString();
+const formatarValor = (valor: number) => valor.toFixed(2).replace('.', ',');
+
+/** Etapas são substituídas pela mesma ordem: a retomada não duplica a auditoria. */
+function adicionarEtapa(etapas: EtapaSaga[], etapa: EtapaSaga): void {
+  const indice = etapas.findIndex((item) => item.ordem === etapa.ordem);
+  if (indice >= 0) etapas[indice] = etapa;
+  else etapas.push(etapa);
+  etapas.sort((a, b) => a.ordem - b.ordem);
+}
+
+/** ID estável por evento/correlação: a outbox e o consumidor garantem efeito único. */
+async function publicarEventoSaga(
+  input: Omit<EventoInput, 'eventId'>
+): Promise<void> {
+  await publicarEvento({
+    ...input,
+    eventId: eventoIdSaga(input.correlationId, input.eventType),
+  });
+}
+
+/** Checkpoint persistido ANTES de cada chamada a outro contexto (ADR-013). */
+async function salvarCheckpoint(
+  contexto: ContextoSaga,
+  estado: EstadoSagaPedido,
+  passoAtual?: string,
+  motivo?: string
+): Promise<void> {
+  const anterior = await obterSagaPedido(contexto.dados.correlationId);
+  const agora = agoraIso();
+  await gravarSagaPedido({
+    pedidoId: contexto.dados.comanda.id,
+    correlationId: contexto.dados.correlationId,
+    estado,
+    passoAtual,
+    tentativas: contexto.tentativas,
+    payload: {
+      dados: contexto.dados,
+      etapas: contexto.etapas.map((etapa) => ({ ...etapa })),
+    },
+    motivo,
+    criadoEm: anterior?.criadoEm ?? agora,
+    atualizadoEm: agora,
+  });
+}
+
+async function registrarAuditoria(
+  contexto: ContextoSaga,
+  statusFinal: ExecucaoSaga['statusFinal'],
+  motivo?: string
+): Promise<ExecucaoSaga> {
+  const execucao: ExecucaoSaga = {
+    correlationId: contexto.dados.correlationId,
+    usuarioId: contexto.dados.usuarioId,
+    usuarioNome: contexto.dados.usuarioNome,
+    comandaId: contexto.dados.comanda.id,
+    codigoPedido: contexto.dados.comanda.codigo,
+    valorTotal: contexto.dados.total,
+    statusFinal,
+    motivoFalha: motivo,
+    etapas: contexto.etapas.map((etapa) => ({ ...etapa })),
+    criadoEm: agoraIso(),
+  };
+  await registrarExecucao(execucao);
+  return execucao;
+}
+
+/** Compensação idempotente: estorno (opcional), liberação da reserva e cancelamento. */
+async function compensar(
+  contexto: ContextoSaga,
+  motivo: string,
+  codigoErro: CodigoErroSaga,
+  estornar: boolean
+) {
+  await salvarCheckpoint(contexto, 'COMPENSANDO', 'compensar', motivo);
+
+  if (estornar) {
+    const saldoEstornado = await pagamentoContext.estornarCobranca({
+      usuarioId: contexto.dados.usuarioId,
+      codigoPedido: contexto.dados.comanda.codigo,
+      paymentAttemptId: contexto.dados.correlationId,
+      valor: contexto.dados.total,
+      correlationId: contexto.dados.correlationId,
+      motivo,
+    });
+    adicionarEtapa(contexto.etapas, {
+      ordem: 5,
+      contexto: 'Pagamento',
+      acao: `Compensação: estornar R$ ${formatarValor(contexto.dados.total)} para a carteira`,
+      status: 'COMPENSADO',
+      detalhe: `Valor estornado · saldo restaurado para R$ ${formatarValor(saldoEstornado)}`,
+      timestamp: agoraIso(),
+    });
+    await publicarEventoSaga({
+      eventType: 'PagamentoEstornado',
+      correlationId: contexto.dados.correlationId,
+      aggregateId: contexto.dados.comanda.id,
+      context: 'Pagamento',
+      payload: { motivo },
+    });
+  }
+
+  await preparoContext.liberarReserva(contexto.dados.comanda.id);
+  adicionarEtapa(contexto.etapas, {
+    ordem: estornar ? 6 : 4,
+    contexto: 'Preparo',
+    acao: `Compensação: liberar reserva ${contexto.dados.reserva?.id ?? contexto.dados.comanda.id}`,
+    status: 'COMPENSADO',
+    detalhe: 'Porção devolvida ao turno após a falha na SAGA.',
+    timestamp: agoraIso(),
+  });
+  await publicarEventoSaga({
+    eventType: 'ReservaLiberada',
+    correlationId: contexto.dados.correlationId,
+    aggregateId: contexto.dados.comanda.id,
+    context: 'Preparo',
+    payload: {},
+  });
+
+  const comandaCancelada = await pedidoContext.cancelarComandaPorCompensacao(
+    contexto.dados.comanda.id,
+    motivo
+  );
+  contexto.dados.comanda = comandaCancelada;
+  adicionarEtapa(contexto.etapas, {
+    ordem: estornar ? 7 : 5,
+    contexto: 'Pedido',
+    acao: `Compensação: cancelar comanda ${comandaCancelada.codigo}`,
+    status: 'COMPENSADO',
+    detalhe: 'Comanda cancelada automaticamente após a falha na SAGA.',
+    timestamp: agoraIso(),
+  });
+  await publicarEventoSaga({
+    eventType: 'PedidoCancelado',
+    correlationId: contexto.dados.correlationId,
+    aggregateId: comandaCancelada.id,
+    context: 'Pedido',
+    payload: { motivo },
+  });
+
+  await salvarCheckpoint(contexto, 'COMPENSADA', undefined, motivo);
+  const execucao = await registrarAuditoria(contexto, 'COMPENSADA', motivo);
+  return {
+    ok: false as const,
+    codigoErro,
+    motivo,
+    comanda: comandaCancelada,
+    execucao,
+  };
+}
+
+async function continuarConfirmacao(contexto: ContextoSaga) {
+  await salvarCheckpoint(contexto, 'CONFIRMANDO', 'confirmarComanda');
+  try {
+    // Confirma primeiro para gerar o código de retirada único (RF-10) e repassá-lo à cozinha.
+    // Na retomada, uma comanda já confirmada mantém o mesmo código.
+    const comandaAtual = await pedidoContext.obterComanda(contexto.dados.comanda.id);
+    const comandaConfirmada =
+      comandaAtual?.status === 'CONFIRMADO'
+        ? comandaAtual
+        : await pedidoContext.confirmarComanda(contexto.dados.comanda.id);
+    contexto.dados.comanda = comandaConfirmada;
+
+    // A fila não tem chave única por comanda: verifica antes de enfileirar para não duplicar.
+    const fila = await preparoContext.listarFila();
+    const jaEnfileirado = fila.find((item) => item.comandaId === comandaConfirmada.id);
+    const preparo =
+      jaEnfileirado ??
+      (await preparoContext.enfileirarPedido({
+        codigoPedido: comandaConfirmada.codigo,
+        comandaId: comandaConfirmada.id,
+        usuarioId: contexto.dados.usuarioId,
+        usuarioNome: contexto.dados.usuarioNome,
+        itens: contexto.dados.itens,
+        observacao: comandaConfirmada.observacao,
+        codigoRetirada: comandaConfirmada.codigoRetirada,
+        correlationId: contexto.dados.correlationId,
+      }));
+    await preparoContext.confirmarReserva(comandaConfirmada.id);
+
+    adicionarEtapa(contexto.etapas, {
+      ordem: 4,
+      contexto: 'Preparo',
+      acao: `Enviar pedido ${comandaConfirmada.codigo} para a fila da cozinha`,
+      status: 'SUCESSO',
+      detalhe: 'Comanda confirmada · reserva efetivada · status inicial: recebido',
+      timestamp: agoraIso(),
+    });
+    await publicarEventoSaga({
+      eventType: 'PedidoConfirmado',
+      correlationId: contexto.dados.correlationId,
+      aggregateId: comandaConfirmada.id,
+      context: 'Pedido',
+      payload: { codigoRetirada: comandaConfirmada.codigoRetirada },
+    });
+
+    await salvarCheckpoint(contexto, 'CONCLUIDA');
+    const execucao = await registrarAuditoria(contexto, 'CONCLUIDA');
+    return { ok: true as const, comanda: comandaConfirmada, preparo, execucao };
+  } catch (err) {
+    const motivoPreparo =
+      err instanceof Error ? err.message : 'Falha ao encaminhar pedido para a fila de preparo.';
+    adicionarEtapa(contexto.etapas, {
+      ordem: 4,
+      contexto: 'Preparo',
+      acao: `Enviar pedido ${contexto.dados.comanda.codigo} para a fila da cozinha`,
+      status: 'FALHA',
+      detalhe: motivoPreparo,
+      timestamp: agoraIso(),
+    });
+    return compensar(contexto, motivoPreparo, 'SERVICO_INDISPONIVEL', true);
+  }
+}
+
+async function continuarCobranca(contexto: ContextoSaga) {
+  await salvarCheckpoint(contexto, 'COBRANDO', 'cobrarPedido');
+  const cobranca = await cobrarComResiliencia({
+    usuarioId: contexto.dados.usuarioId,
+    codigoPedido: contexto.dados.comanda.codigo,
+    // ADR-013: a mesma chave idempotente em qualquer reexecução da SAGA.
+    paymentAttemptId: contexto.dados.correlationId,
+    valor: contexto.dados.total,
+    correlationId: contexto.dados.correlationId,
+  });
+
+  if ('motivo' in cobranca && cobranca.circuitoAberto) {
+    adicionarEtapa(contexto.etapas, {
+      ordem: 3,
+      contexto: 'Pagamento',
+      acao: `Cobrar R$ ${formatarValor(contexto.dados.total)} na carteira digital`,
+      status: 'FALHA',
+      detalhe: cobranca.motivo,
+      timestamp: agoraIso(),
+    });
+    await salvarCheckpoint(contexto, 'AGUARDANDO', 'cobrarPedido', cobranca.motivo);
+    const execucao = await registrarAuditoria(contexto, 'AGUARDANDO', cobranca.motivo);
+    return {
+      ok: false as const,
+      codigoErro: 'SERVICO_INDISPONIVEL' as const,
+      motivo: cobranca.motivo,
+      comanda: contexto.dados.comanda,
+      execucao,
+    };
+  }
+
+  if (!cobranca.ok) {
+    adicionarEtapa(contexto.etapas, {
+      ordem: 3,
+      contexto: 'Pagamento',
+      acao: `Cobrar R$ ${formatarValor(contexto.dados.total)} na carteira digital`,
+      status: 'FALHA',
+      detalhe: cobranca.motivo,
+      timestamp: agoraIso(),
+    });
+    await publicarEventoSaga({
+      eventType: 'PagamentoRecusado',
+      correlationId: contexto.dados.correlationId,
+      aggregateId: contexto.dados.comanda.id,
+      context: 'Pagamento',
+      payload: { motivo: cobranca.motivo },
+    });
+    return compensar(contexto, cobranca.motivo, cobranca.codigoErro, false);
+  }
+
+  contexto.dados.cobrancaAprovada = true;
+  adicionarEtapa(contexto.etapas, {
+    ordem: 3,
+    contexto: 'Pagamento',
+    acao: `Cobrar R$ ${formatarValor(contexto.dados.total)} na carteira digital`,
+    status: 'SUCESSO',
+    detalhe: `Pagamento aprovado · saldo restante R$ ${formatarValor(cobranca.saldoApos)}`,
+    timestamp: agoraIso(),
+  });
+  await publicarEventoSaga({
+    eventType: 'PagamentoAprovado',
+    correlationId: contexto.dados.correlationId,
+    aggregateId: contexto.dados.comanda.id,
+    context: 'Pagamento',
+    payload: { valor: contexto.dados.total },
+  });
+  return continuarConfirmacao(contexto);
+}
+
+async function continuarReserva(contexto: ContextoSaga) {
+  await salvarCheckpoint(contexto, 'RESERVANDO', 'reservarPorcao');
+  // Passo 2: Preparo reserva a porção ANTES de qualquer cobrança (RF-18).
+  const reserva = await preparoContext.reservarPorcao({
+    pedidoId: contexto.dados.comanda.id,
+    turnoId: contexto.dados.turnoId,
+    correlationId: contexto.dados.correlationId,
+  });
+
+  if (!reserva.ok) {
+    adicionarEtapa(contexto.etapas, {
+      ordem: 2,
+      contexto: 'Preparo',
+      acao: `Reservar porção para o pedido ${contexto.dados.comanda.codigo}`,
+      status: 'FALHA',
+      detalhe: reserva.motivo,
+      timestamp: agoraIso(),
+    });
+    await publicarEventoSaga({
+      eventType: 'ReservaFalhou',
+      correlationId: contexto.dados.correlationId,
+      aggregateId: contexto.dados.comanda.id,
+      context: 'Preparo',
+      payload: { motivo: reserva.motivo },
+    });
+    const comandaFalhou = await pedidoContext.cancelarComandaPorCompensacao(
+      contexto.dados.comanda.id,
+      reserva.motivo,
+      'FALHOU'
+    );
+    contexto.dados.comanda = comandaFalhou;
+    adicionarEtapa(contexto.etapas, {
+      ordem: 3,
+      contexto: 'Pedido',
+      acao: `Compensação: marcar comanda ${comandaFalhou.codigo} como FALHOU`,
+      status: 'COMPENSADO',
+      detalhe: 'Nenhuma cobrança foi realizada e nenhum pedido foi enviado à cozinha.',
+      timestamp: agoraIso(),
+    });
+    await publicarEventoSaga({
+      eventType: 'PedidoCancelado',
+      correlationId: contexto.dados.correlationId,
+      aggregateId: comandaFalhou.id,
+      context: 'Pedido',
+      payload: { motivo: reserva.motivo },
+    });
+    await salvarCheckpoint(contexto, 'FALHOU', undefined, reserva.motivo);
+    const execucao = await registrarAuditoria(contexto, 'COMPENSADA', reserva.motivo);
+    return {
+      ok: false as const,
+      codigoErro: reserva.codigoErro,
+      motivo: reserva.motivo,
+      comanda: comandaFalhou,
+      execucao,
+    };
+  }
+
+  contexto.dados.reserva = reserva.reserva;
+  adicionarEtapa(contexto.etapas, {
+    ordem: 2,
+    contexto: 'Preparo',
+    acao: `Reservar porção no turno ${reserva.reserva.turnoId}`,
+    status: 'SUCESSO',
+    detalhe: `Reserva ${reserva.reserva.id} válida até ${new Date(reserva.reserva.expiraEm).toLocaleTimeString('pt-BR')}`,
+    timestamp: agoraIso(),
+  });
+  await publicarEventoSaga({
+    eventType: 'PorcaoReservada',
+    correlationId: contexto.dados.correlationId,
+    aggregateId: contexto.dados.comanda.id,
+    context: 'Preparo',
+    payload: { turnoId: reserva.reserva.turnoId },
+  });
+  return continuarCobranca(contexto);
+}
+
+async function executarFazerPedidoSagaInterno(input: EntradaSaga) {
   const perfil = await pagamentoContext.obterPerfil(input.usuarioId);
   if (!perfil) {
     throw Object.assign(new Error('Perfil de usuário não encontrado.'), {
@@ -377,10 +788,9 @@ async function executarFazerPedidoSagaInterno(input: {
   const correlationId = await gerarCorrelationId();
   definirCorrelationId(correlationId);
   const etapas: EtapaSaga[] = [];
-  const valorFormatado = total.toFixed(2).replace('.', ',');
 
   // Passo 1: Pedido registra a comanda como PENDENTE.
-  const comandaPendente = await pedidoContext.criarComandaPendente({
+  const comandaPendente: Comanda = await pedidoContext.criarComandaPendente({
     usuarioId: perfil.id,
     usuarioNome: perfil.nome,
     itens,
@@ -389,15 +799,15 @@ async function executarFazerPedidoSagaInterno(input: {
     correlationId,
   });
   definirOrderId(comandaPendente.codigo);
-  etapas.push({
+  adicionarEtapa(etapas, {
     ordem: 1,
     contexto: 'Pedido',
     acao: `Registrar comanda ${comandaPendente.codigo} (PENDENTE)`,
     status: 'SUCESSO',
-    detalhe: `${itens.reduce((acc, i) => acc + i.quantidade, 0)} item(ns) · total R$ ${valorFormatado}`,
-    timestamp: new Date().toISOString(),
+    detalhe: `${itens.reduce((acc, item) => acc + item.quantidade, 0)} item(ns) · total R$ ${formatarValor(total)}`,
+    timestamp: agoraIso(),
   });
-  await publicarEvento({
+  await publicarEventoSaga({
     eventType: 'PedidoCriado',
     correlationId,
     aggregateId: comandaPendente.id,
@@ -409,336 +819,145 @@ async function executarFazerPedidoSagaInterno(input: {
     },
   });
 
-  // Passo 2: Preparo reserva a porção ANTES de qualquer cobrança (RF-18).
-  const reserva = await preparoContext.reservarPorcao({
-    pedidoId: comandaPendente.id,
-    turnoId: input.turnoId,
-    correlationId,
-  });
-
-  if (!reserva.ok) {
-    etapas.push({
-      ordem: 2,
-      contexto: 'Preparo',
-      acao: `Reservar porção para o pedido ${comandaPendente.codigo}`,
-      status: 'FALHA',
-      detalhe: reserva.motivo,
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'ReservaFalhou',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Preparo',
-      payload: { motivo: reserva.motivo },
-    });
-    const comandaFalhou = await pedidoContext.cancelarComandaPorCompensacao(
-      comandaPendente.id,
-      reserva.motivo,
-      'FALHOU'
-    );
-    etapas.push({
-      ordem: 3,
-      contexto: 'Pedido',
-      acao: `Compensação: marcar comanda ${comandaPendente.codigo} como FALHOU`,
-      status: 'COMPENSADO',
-      detalhe: 'Nenhuma cobrança foi realizada e nenhum pedido foi enviado à cozinha.',
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'PedidoCancelado',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Pedido',
-      payload: { motivo: reserva.motivo },
-    });
-
-    const execucao: ExecucaoSaga = {
+  const contexto: ContextoSaga = {
+    dados: {
       correlationId,
       usuarioId: perfil.id,
       usuarioNome: perfil.nome,
-      comandaId: comandaFalhou.id,
-      codigoPedido: comandaFalhou.codigo,
-      valorTotal: total,
-      statusFinal: 'COMPENSADA',
-      motivoFalha: reserva.motivo,
-      etapas,
-      criadoEm: new Date().toISOString(),
-    };
-    await registrarExecucao(execucao);
-
-    return {
-      ok: false as const,
-      codigoErro: reserva.codigoErro,
-      motivo: reserva.motivo,
-      comanda: comandaFalhou,
-      execucao,
-    };
-  }
-
-  etapas.push({
-    ordem: 2,
-    contexto: 'Preparo',
-    acao: `Reservar porção no turno ${reserva.reserva.turnoId}`,
-    status: 'SUCESSO',
-    detalhe: `Reserva ${reserva.reserva.id} válida até ${new Date(reserva.reserva.expiraEm).toLocaleTimeString('pt-BR')}`,
-    timestamp: new Date().toISOString(),
-  });
-  await publicarEvento({
-    eventType: 'PorcaoReservada',
-    correlationId,
-    aggregateId: comandaPendente.id,
-    context: 'Preparo',
-    payload: { turnoId: reserva.reserva.turnoId },
-  });
-
-  // Passo 3: Pagamento debita a carteira; a tentativa é estável dentro da execução.
-  const cobranca = await cobrarComResiliencia({
-    usuarioId: perfil.id,
-    codigoPedido: comandaPendente.codigo,
-    paymentAttemptId: correlationId,
-    valor: total,
-    correlationId,
-  });
-
-  if (!cobranca.ok) {
-    etapas.push({
-      ordem: 3,
-      contexto: 'Pagamento',
-      acao: `Cobrar R$ ${valorFormatado} na carteira digital`,
-      status: 'FALHA',
-      detalhe: cobranca.motivo,
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'PagamentoRecusado',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Pagamento',
-      payload: { motivo: cobranca.motivo },
-    });
-
-    await preparoContext.liberarReserva(comandaPendente.id);
-    etapas.push({
-      ordem: 4,
-      contexto: 'Preparo',
-      acao: `Compensação: liberar reserva ${reserva.reserva.id}`,
-      status: 'COMPENSADO',
-      detalhe: 'A porção reservada voltou a ficar disponível no turno.',
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'ReservaLiberada',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Preparo',
-      payload: {},
-    });
-
-    const comandaCancelada = await pedidoContext.cancelarComandaPorCompensacao(
-      comandaPendente.id,
-      cobranca.motivo
-    );
-    etapas.push({
-      ordem: 5,
-      contexto: 'Pedido',
-      acao: `Compensação: cancelar comanda ${comandaPendente.codigo}`,
-      status: 'COMPENSADO',
-      detalhe: 'Nenhum pedido foi enviado para a cozinha.',
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'PedidoCancelado',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Pedido',
-      payload: { motivo: cobranca.motivo },
-    });
-
-    const execucao: ExecucaoSaga = {
-      correlationId,
-      usuarioId: perfil.id,
-      usuarioNome: perfil.nome,
-      comandaId: comandaCancelada.id,
-      codigoPedido: comandaCancelada.codigo,
-      valorTotal: total,
-      statusFinal: 'COMPENSADA',
-      motivoFalha: cobranca.motivo,
-      etapas,
-      criadoEm: new Date().toISOString(),
-    };
-    await registrarExecucao(execucao);
-
-    return {
-      ok: false as const,
-      codigoErro: cobranca.codigoErro,
-      motivo: cobranca.motivo,
-      comanda: comandaCancelada,
-      execucao,
-    };
-  }
-
-  etapas.push({
-    ordem: 3,
-    contexto: 'Pagamento',
-    acao: `Cobrar R$ ${valorFormatado} na carteira digital`,
-    status: 'SUCESSO',
-    detalhe: `Pagamento aprovado · saldo restante R$ ${cobranca.saldoApos.toFixed(2).replace('.', ',')}`,
-    timestamp: new Date().toISOString(),
-  });
-  await publicarEvento({
-    eventType: 'PagamentoAprovado',
-    correlationId,
-    aggregateId: comandaPendente.id,
-    context: 'Pagamento',
-    payload: { valor: total },
-  });
-
-  // Passo 4: confirma a comanda, efetiva a reserva e envia à fila da cozinha.
-  try {
-    // Confirma primeiro para gerar o código de retirada único (RF-10) e repassá-lo à cozinha.
-    const comandaConfirmada = await pedidoContext.confirmarComanda(comandaPendente.id);
-    const preparo = await preparoContext.enfileirarPedido({
-      codigoPedido: comandaConfirmada.codigo,
-      comandaId: comandaConfirmada.id,
-      usuarioId: perfil.id,
-      usuarioNome: perfil.nome,
+      comanda: comandaPendente,
       itens,
-      observacao: comandaConfirmada.observacao,
-      codigoRetirada: comandaConfirmada.codigoRetirada,
-      correlationId,
-    });
-    await preparoContext.confirmarReserva(comandaPendente.id);
+      total,
+      observacao: input.observacao,
+      turnoId: input.turnoId,
+    },
+    etapas,
+    tentativas: 0,
+  };
+  await salvarCheckpoint(contexto, 'INICIADA', 'criarComandaPendente');
+  return continuarReserva(contexto);
+}
 
-    etapas.push({
-      ordem: 4,
-      contexto: 'Preparo',
-      acao: `Enviar pedido ${comandaConfirmada.codigo} para a fila da cozinha`,
-      status: 'SUCESSO',
-      detalhe: 'Comanda confirmada · reserva efetivada · status inicial: recebido',
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'PedidoConfirmado',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Pedido',
-      payload: { codigoRetirada: comandaConfirmada.codigoRetirada },
-    });
+function reservaExpirada(reserva: { estado: string; expiraEm: string } | undefined): boolean {
+  return (
+    !reserva ||
+    reserva.estado === 'LIBERADA' ||
+    new Date(reserva.expiraEm).getTime() <= Date.now()
+  );
+}
 
-    const execucao: ExecucaoSaga = {
-      correlationId,
-      usuarioId: perfil.id,
-      usuarioNome: perfil.nome,
-      comandaId: comandaConfirmada.id,
-      codigoPedido: comandaConfirmada.codigo,
-      valorTotal: total,
-      statusFinal: 'CONCLUIDA',
-      etapas,
-      criadoEm: new Date().toISOString(),
-    };
-    await registrarExecucao(execucao);
+/** Reexecuta o passo persistido com as mesmas chaves idempotentes da execução original. */
+async function retomarUm(registro: Awaited<ReturnType<typeof obterSagaPedido>>) {
+  if (!registro) return;
+  const contexto: ContextoSaga = {
+    dados: registro.payload.dados,
+    etapas: registro.payload.etapas,
+    tentativas: registro.tentativas,
+  };
 
-    return {
-      ok: true as const,
-      comanda: comandaConfirmada,
-      preparo,
-      execucao,
-    };
-  } catch (err) {
-    const motivoPreparo =
-      err instanceof Error ? err.message : 'Falha ao encaminhar pedido para a fila de preparo.';
-
-    etapas.push({
-      ordem: 4,
-      contexto: 'Preparo',
-      acao: `Enviar pedido ${comandaPendente.codigo} para a fila da cozinha`,
-      status: 'FALHA',
-      detalhe: motivoPreparo,
-      timestamp: new Date().toISOString(),
-    });
-
-    const saldoEstornado = await pagamentoContext.estornarCobranca({
-      usuarioId: perfil.id,
-      codigoPedido: comandaPendente.codigo,
-      paymentAttemptId: correlationId,
-      valor: total,
-      correlationId,
-      motivo: motivoPreparo,
-    });
-    etapas.push({
-      ordem: 5,
-      contexto: 'Pagamento',
-      acao: `Compensação: estornar R$ ${valorFormatado} para a carteira`,
-      status: 'COMPENSADO',
-      detalhe: `Valor estornado · saldo restaurado para R$ ${saldoEstornado.toFixed(2).replace('.', ',')}`,
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'PagamentoEstornado',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Pagamento',
-      payload: { motivo: motivoPreparo },
-    });
-
-    await preparoContext.liberarReserva(comandaPendente.id);
-    etapas.push({
-      ordem: 6,
-      contexto: 'Preparo',
-      acao: `Compensação: liberar reserva ${reserva.reserva.id}`,
-      status: 'COMPENSADO',
-      detalhe: 'Porção devolvida ao turno após a falha na cozinha.',
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'ReservaLiberada',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Preparo',
-      payload: {},
-    });
-
-    const comandaCancelada = await pedidoContext.cancelarComandaPorCompensacao(
-      comandaPendente.id,
-      motivoPreparo
+  if (registro.tentativas >= MAX_RETOMADAS) {
+    await compensar(
+      contexto,
+      'Tentativas de retomada esgotadas (máximo 3).',
+      'SERVICO_INDISPONIVEL',
+      contexto.dados.cobrancaAprovada === true
     );
-    etapas.push({
-      ordem: 7,
-      contexto: 'Pedido',
-      acao: `Compensação: cancelar comanda ${comandaPendente.codigo}`,
-      status: 'COMPENSADO',
-      detalhe: 'Comanda cancelada automaticamente após falha no envio à cozinha.',
-      timestamp: new Date().toISOString(),
-    });
-    await publicarEvento({
-      eventType: 'PedidoCancelado',
-      correlationId,
-      aggregateId: comandaPendente.id,
-      context: 'Pedido',
-      payload: { motivo: motivoPreparo },
-    });
-
-    const execucao: ExecucaoSaga = {
-      correlationId,
-      usuarioId: perfil.id,
-      usuarioNome: perfil.nome,
-      comandaId: comandaCancelada.id,
-      codigoPedido: comandaCancelada.codigo,
-      valorTotal: total,
-      statusFinal: 'COMPENSADA',
-      motivoFalha: motivoPreparo,
-      etapas,
-      criadoEm: new Date().toISOString(),
-    };
-    await registrarExecucao(execucao);
-
-    return {
-      ok: false as const,
-      codigoErro: 'SERVICO_INDISPONIVEL' as const,
-      motivo: motivoPreparo,
-      comanda: comandaCancelada,
-      execucao,
-    };
+    return;
   }
+
+  contexto.tentativas = registro.tentativas + 1;
+  await salvarCheckpoint(contexto, registro.estado, registro.passoAtual, registro.motivo);
+
+  switch (registro.estado) {
+    case 'INICIADA':
+    case 'RESERVANDO':
+      await continuarReserva(contexto);
+      return;
+    case 'COBRANDO': {
+      const reserva = await preparoContext.obterReserva(contexto.dados.comanda.id);
+      if (reservaExpirada(reserva)) {
+        await compensar(
+          contexto,
+          'Reserva expirada antes da confirmação do pagamento.',
+          'SERVICO_INDISPONIVEL',
+          false
+        );
+        return;
+      }
+      await continuarCobranca(contexto);
+      return;
+    }
+    case 'CONFIRMANDO':
+      await continuarConfirmacao(contexto);
+      return;
+    case 'AGUARDANDO': {
+      if (circuitoPagamento.estado !== 'closed') {
+        await compensar(
+          contexto,
+          'Circuito do Pagamento ainda aberto na retomada da SAGA.',
+          'SERVICO_INDISPONIVEL',
+          false
+        );
+        return;
+      }
+      const reserva = await preparoContext.obterReserva(contexto.dados.comanda.id);
+      if (reservaExpirada(reserva)) {
+        await compensar(
+          contexto,
+          'Reserva expirada enquanto a SAGA aguardava o Pagamento.',
+          'SERVICO_INDISPONIVEL',
+          false
+        );
+        return;
+      }
+      await continuarCobranca(contexto);
+      return;
+    }
+    case 'COMPENSANDO':
+      await compensar(
+        contexto,
+        registro.motivo ?? 'Compensação pendente da SAGA.',
+        'SERVICO_INDISPONIVEL',
+        contexto.dados.cobrancaAprovada === true
+      );
+      return;
+    default:
+      return;
+  }
+}
+
+export interface ResumoRetomada {
+  encontradas: number;
+  concluidas: number;
+  compensadas: number;
+  aguardando: number;
+  falhas: number;
+}
+
+/** ADR-013: retoma execuções não terminais, no bootstrap e sob demanda (RBAC). */
+export async function retomarSagasPendentes(): Promise<ResumoRetomada> {
+  const pendentes = await listarSagasPendentes();
+  const resumo: ResumoRetomada = {
+    encontradas: pendentes.length,
+    concluidas: 0,
+    compensadas: 0,
+    aguardando: 0,
+    falhas: 0,
+  };
+
+  for (const registro of pendentes) {
+    try {
+      await retomarUm(registro);
+      const atual = await obterSagaPedido(registro.correlationId);
+      if (atual?.estado === 'CONCLUIDA') resumo.concluidas++;
+      else if (atual?.estado === 'COMPENSADA') resumo.compensadas++;
+      else if (atual?.estado === 'AGUARDANDO') resumo.aguardando++;
+    } catch (err) {
+      resumo.falhas++;
+      log('error', 'saga.retomada.falha', {
+        correlationId: registro.correlationId,
+        motivo: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+  return resumo;
 }

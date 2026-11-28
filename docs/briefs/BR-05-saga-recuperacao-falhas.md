@@ -28,5 +28,24 @@ CRITÉRIOS DE ACEITE:
 
 VALIDAÇÃO: `npm run lint && npm test && npm run test:pg && npm run test:e2e && npm run build`. `test:pg` requer as três `DATABASE_URL_*`. Serviços externos simulados; sem credenciais reais.
 
-STATUS: Aprovado — aguardando início
-REGISTRO DE EXECUÇÃO: preencher ao iniciar (branch/worktree) e ao terminar (arquivos, comandos, resultados, pendências). Usar `Implementada — aguardando revisão/integração` até revisão/merge.
+STATUS: Implementada — aguardando revisão/integração
+REGISTRO DE EXECUÇÃO:
+- Início (28/11/2026): branch `work/br-05-saga-recuperacao`, worktree `/tmp/opencode/ru-digital-br-05`, base `feat/requisitos-ru-digital` (9b77428). TDD: testes novos escritos antes da implementação (falharam por módulo/store ausentes) e, em seguida, implementação mínima até ficarem verdes.
+- Arquivos alterados/adicionados:
+  - `src/server/saga/sagaPedidoStore.ts` (novo): repositório `saga_pedido` em memória e PostgreSQL (DDL reaproveitada), com `gravarSagaPedido`, `obterSagaPedido`, `listarSagasPendentes`, `initSagaPedidoStore`.
+  - `src/server/saga/fazerPedidoSaga.ts`: máquina de estados com checkpoint antes de Reserva/Pagamento/Confirmação/Compensação, reexecução idempotente, `eventoIdSaga`, `MAX_RETOMADAS = 3`, `retomarSagasPendentes()`, `initSagaStore()` expondo a retomada; `AGUARDANDO` com circuito aberto; auditoria `saga.execucoes` atualizada na retomada.
+  - `src/server/contexts/pedido.ts`: DDL `SQL_CRIAR_SAGA_PEDIDO` no banco do Pedido.
+  - `src/types/ru.ts`: `EstadoSagaPedido`, `DadosSagaPedido`, `PayloadSagaPedido`, `RegistroSagaPedido` e `AGUARDANDO` na auditoria.
+  - `server.ts`: retomada no bootstrap (sem quebrar a subida) e `POST /api/saga/retomar` com `requireAuth` + `requireRole('gestao')`.
+  - Testes novos: `src/server/__tests__/saga-recuperacao.test.ts` (4), `src/server/__tests__/saga-cenarios-forcados.test.ts` (6, um por cenário do §5.4), `src/server/__tests__/postgres-saga-retomada.test.ts` (1), `e2e/sistema.spec.ts` (1 teste de RBAC da retomada).
+  - Documentação permitida: `docs/adr/0013-recuperacao-saga.md` (registro), `docs/explicacoes/d5-saga.md`, `README.md`.
+- Comandos/resultados (28/11/2026, todos verdes):
+  - `npm run lint` — OK (`tsc --noEmit`).
+  - `npm test` — 18 arquivos, 81 testes aprovados, 13 pulados (PG); base antes da mudança: 71 aprovados.
+  - `npm run test:pg` com as três `DATABASE_URL_*` — 7 arquivos, 13 testes aprovados (12 existentes + 1 novo de retomada no PostgreSQL).
+  - `npm run test:e2e` — 8 testes aprovados, incluindo RBAC 401/403/200 do endpoint de retomada.
+  - `npm run build` — OK.
+  - Cadeia completa executada na ordem do brief, com as `DATABASE_URL_*` escopadas apenas a `test:pg`.
+- Decisões operacionais (sem mudança de ADR): `AGUARDANDO` quando o circuito do Pagamento está aberto; a retomada compensa se ele continuar aberto, ou tenta a cobrança com `paymentAttemptId = correlationId` se fechou; reserva expirada ou `tentativas >= 3` compensam; IDs de evento determinísticos (`correlationId:tipo`) e checagem da fila por `comandaId` impedem duplicação na retomada; `saga.execucoes` passa a refletir o estado final após a retomada.
+- Observações/limitações: ao exportar as `DATABASE_URL_*` para toda a cadeia, os testes unitários legados passam a usar o PostgreSQL compartilhado e falham por estado pré-existente de execuções anteriores (ex.: chave idempotente fixa `RU-TESTE-3::TENTATIVA-TESTE-3` já `APROVADO`); por isso as URLs foram escopadas somente a `test:pg`, conforme o brief. Nenhuma dependência adicionada; `package-lock.json` gerado pelo `npm install` obrigatório foi removido (o projeto usa `bun.lock`).
+- Pendências: revisão/integração pelo orquestrador; branch e worktree mantidos disponíveis, sem commit, merge ou push.

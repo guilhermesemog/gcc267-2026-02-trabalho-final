@@ -17,6 +17,24 @@ import {
 import { getContextPool, waitForPoolReady } from '../db/pools';
 import { SQL_CRIAR_OUTBOX } from '../readmodel/outbox';
 
+/**
+ * ADR-013 / BR-05: estado retomável da SAGA no banco do Pedido. `saga.execucoes`
+ * continua sendo apenas auditoria; esta tabela registra passo, estado e tentativas.
+ */
+export const SQL_CRIAR_SAGA_PEDIDO = `
+  CREATE TABLE IF NOT EXISTS saga_pedido (
+    pedido_id TEXT PRIMARY KEY,
+    correlation_id TEXT NOT NULL UNIQUE,
+    estado TEXT NOT NULL,
+    passo_atual TEXT,
+    tentativas INTEGER NOT NULL DEFAULT 0,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    motivo TEXT,
+    criado_em TIMESTAMPTZ NOT NULL,
+    atualizado_em TIMESTAMPTZ NOT NULL
+  );
+`;
+
 // Armazenamento isolado em memória (fallback quando DATABASE_URL_PEDIDO não estiver definida)
 const cardapioStore = new Map<string, Refeicao>();
 const comandasStore = new Map<string, Comanda>();
@@ -465,6 +483,9 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
 
     // BR-01: outbox no mesmo banco do agregado (eventos gravados na transação do comando).
     await client.query(SQL_CRIAR_OUTBOX);
+
+    // ADR-013: máquina de estados da SAGA (separada da auditoria em saga.execucoes).
+    await client.query(SQL_CRIAR_SAGA_PEDIDO);
 
     await client.query(`CREATE SEQUENCE IF NOT EXISTS seq_comanda START WITH 104;`);
 
