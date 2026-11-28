@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { authContext } from './src/server/auth/authContext';
 import { pagamentoContext } from './src/server/contexts/pagamento';
-import { pedidoContext } from './src/server/contexts/pedido';
+import { executarComContextoPedido, pedidoContext } from './src/server/contexts/pedido';
 import { preparoContext } from './src/server/contexts/preparo';
 import { middlewareObservabilidade } from './src/server/db/observabilidade';
 import {
@@ -28,7 +28,15 @@ import {
 } from './src/server/saga/fazerPedidoSaga';
 import { executarCancelarPedidoSaga } from './src/server/saga/cancelarPedidoSaga';
 import { circuitoPagamento } from './src/server/saga/fazerPedidoSaga';
-import { CategoriaRefeicao, RoleUsuario, StatusPreparo, UsuarioAutenticado } from './src/types/ru';
+import {
+  CategoriaComensal,
+  CategoriaRefeicao,
+  PrecosPorCategoria,
+  RefeicaoCardapio,
+  RoleUsuario,
+  StatusPreparo,
+  UsuarioAutenticado,
+} from './src/types/ru';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,6 +68,37 @@ function requireRole(...roles: RoleUsuario[]) {
     }
     next();
   };
+}
+
+const CATEGORIAS_REFEICAO: CategoriaRefeicao[] = [
+  'principal',
+  'vegetariano',
+  'sobremesa',
+  'bebida',
+  'acompanhamento',
+];
+const REFEICOES_CARDAPIO: RefeicaoCardapio[] = ['almoço', 'jantar'];
+const CATEGORIAS_COMENSAL: CategoriaComensal[] = ['ALUNO', 'SERVIDOR', 'VISITANTE'];
+
+function dataValida(data: unknown): data is string {
+  return (
+    typeof data === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(data) &&
+    !Number.isNaN(new Date(`${data}T12:00:00Z`).getTime())
+  );
+}
+
+/** Preços são explícitos por categoria; valores ausentes são permitidos e recusam o pedido depois. */
+function validarPrecos(input: unknown): PrecosPorCategoria | null {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
+  const precos: PrecosPorCategoria = {};
+  for (const [categoria, valor] of Object.entries(input)) {
+    if (!CATEGORIAS_COMENSAL.includes(categoria as CategoriaComensal)) return null;
+    const numero = Number(valor);
+    if (!Number.isFinite(numero) || numero < 0) return null;
+    precos[categoria as CategoriaComensal] = Number(numero.toFixed(2));
+  }
+  return Object.keys(precos).length > 0 ? precos : null;
 }
 
 async function startServer() {
@@ -177,8 +216,114 @@ async function startServer() {
   });
 
   // --- Contexto Pedido ---
-  app.get('/api/pedido/cardapio', requireAuth, async (_req, res) => {
-    res.json({ items: await pedidoContext.listarCardapio() });
+  // BR-02: aceita ?data=YYYY-MM-DD&refeicao=almoço|jantar; sem filtro mantém o cardápio do dia.
+  app.get('/api/pedido/cardapio', requireAuth, async (req, res) => {
+    const { data, refeicao } = req.query as { data?: string; refeicao?: string };
+    if (data !== undefined && !dataValida(data)) {
+      return res.status(400).json({ error: 'Data inválida. Use YYYY-MM-DD.', code: 'DATA_INVALIDA' });
+    }
+    if (refeicao !== undefined && !REFEICOES_CARDAPIO.includes(refeicao as RefeicaoCardapio)) {
+      return res.status(400).json({
+        error: 'Refeição inválida. Use "almoço" ou "jantar".',
+        code: 'REFEICAO_INVALIDA',
+      });
+    }
+    const itens = await pedidoContext.listarCardapio({
+      ...(data ? { data } : {}),
+      ...(refeicao ? { refeicao: refeicao as RefeicaoCardapio } : {}),
+    });
+    return res.json({ items: itens });
+  });
+
+  app.get('/api/pedido/cardapio/pratos', requireAuth, requireRole('gestao'), async (_req, res) => {
+    res.json({ pratos: await pedidoContext.listarPratos() });
+  });
+
+  app.post('/api/pedido/cardapio/pratos', requireAuth, requireRole('gestao'), async (req, res) => {
+    const { nome, descricao, categoria, calorias, imagemUrl } = req.body as {
+      nome?: string;
+      descricao?: string;
+      categoria?: CategoriaRefeicao;
+      calorias?: number;
+      imagemUrl?: string;
+    };
+    if (!nome || !nome.trim() || !descricao || !descricao.trim()) {
+      return res.status(400).json({ error: 'Nome e descrição do prato são obrigatórios.' });
+    }
+    if (!categoria || !CATEGORIAS_REFEICAO.includes(categoria)) {
+      return res.status(400).json({ error: 'Categoria inválida.' });
+    }
+    const caloriasNum =
+      calorias !== undefined && calorias !== null && String(calorias).trim() !== ''
+        ? Number(calorias)
+        : undefined;
+    if (caloriasNum !== undefined && (!Number.isFinite(caloriasNum) || caloriasNum < 0)) {
+      return res.status(400).json({
+        error: 'Valor energético inválido.',
+        code: 'CALORIAS_INVALIDAS',
+      });
+    }
+    try {
+      const prato = await pedidoContext.cadastrarPrato({
+        nome,
+        descricao,
+        categoria,
+        calorias: caloriasNum,
+        imagemUrl,
+      });
+      return res.status(201).json({ prato });
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 400;
+      const code = (err as { code?: string })?.code || 'ERRO_CADASTRO';
+      const msg = err instanceof Error ? err.message : 'Erro ao cadastrar prato.';
+      return res.status(status).json({ error: msg, code });
+    }
+  });
+
+  // ADR-012: precos(cardapio_id, categoria, valor) — um valor explícito por categoria do cardápio.
+  app.post('/api/pedido/cardapio/montar', requireAuth, requireRole('gestao'), async (req, res) => {
+    const { data, refeicao, itens, precos } = req.body as {
+      data?: string;
+      refeicao?: string;
+      itens?: string[];
+      precos?: unknown;
+    };
+    if (!dataValida(data)) {
+      return res.status(400).json({ error: 'Data inválida. Use YYYY-MM-DD.', code: 'DATA_INVALIDA' });
+    }
+    if (!REFEICOES_CARDAPIO.includes(refeicao as RefeicaoCardapio)) {
+      return res.status(400).json({
+        error: 'Refeição inválida. Use "almoço" ou "jantar".',
+        code: 'REFEICAO_INVALIDA',
+      });
+    }
+    if (!Array.isArray(itens) || itens.some((id) => typeof id !== 'string' || !id.trim())) {
+      return res.status(400).json({
+        error: 'Informe ao menos um prato válido no cardápio.',
+        code: 'ITENS_INVALIDOS',
+      });
+    }
+    const precosValidos = validarPrecos(precos);
+    if (!precosValidos) {
+      return res.status(400).json({
+        error: 'Informe preços válidos (maiores ou iguais a zero) por categoria.',
+        code: 'PRECO_INVALIDO',
+      });
+    }
+    try {
+      const cardapio = await pedidoContext.criarCardapio({
+        data,
+        refeicao: refeicao as RefeicaoCardapio,
+        itens,
+        precos: precosValidos,
+      });
+      return res.status(201).json({ cardapio });
+    } catch (err) {
+      const status = (err as { status?: number })?.status || 400;
+      const code = (err as { code?: string })?.code || 'ERRO_CARDAPIO';
+      const msg = err instanceof Error ? err.message : 'Erro ao montar o cardápio.';
+      return res.status(status).json({ error: msg, code });
+    }
   });
 
   app.post('/api/pedido/cardapio', requireAuth, requireRole('gestao'), async (req, res) => {
@@ -525,12 +670,23 @@ async function startServer() {
     requireAuth,
     requireRole('aluno'),
     async (req: AuthenticatedRequest, res) => {
-      const { itens, observacao, turnoId } = req.body as {
+      const { itens, observacao, turnoId, data, refeicao } = req.body as {
         itens?: Array<{ refeicaoId: string; quantidade: number }>;
         observacao?: string;
         turnoId?: string;
+        data?: string;
+        refeicao?: string;
       };
 
+      if (data !== undefined && !dataValida(data)) {
+        return res.status(400).json({ error: 'Data inválida. Use YYYY-MM-DD.', code: 'DATA_INVALIDA' });
+      }
+      if (refeicao !== undefined && !REFEICOES_CARDAPIO.includes(refeicao as RefeicaoCardapio)) {
+        return res.status(400).json({
+          error: 'Refeição inválida. Use "almoço" ou "jantar".',
+          code: 'REFEICAO_INVALIDA',
+        });
+      }
       if (!Array.isArray(itens) || itens.length === 0) {
         return res.status(400).json({
           error: 'Informe ao menos um item na comanda.',
@@ -539,12 +695,28 @@ async function startServer() {
       }
 
       try {
-        const resultado = await executarFazerPedidoSaga({
-          usuarioId: req.authUser!.id,
-          itens,
-          observacao,
-          turnoId,
-        });
+        // Sem data/refeição explícitas, o cardápio é o do turno informado (ou o de hoje).
+        let dataCardapio = data;
+        let refeicaoCardapio = refeicao as RefeicaoCardapio | undefined;
+        if ((!dataCardapio || !refeicaoCardapio) && turnoId) {
+          const turno = await preparoContext.obterTurno(turnoId);
+          if (turno) {
+            dataCardapio = dataCardapio || turno.data;
+            refeicaoCardapio = refeicaoCardapio || (turno.refeicao as RefeicaoCardapio);
+          }
+        }
+
+        // ADR-012: Pedido deriva a categoria do vínculo e calcula o preço antes da reserva/cobrança.
+        const resultado = await executarComContextoPedido(
+          { vinculo: req.authUser!.vinculo, data: dataCardapio, refeicao: refeicaoCardapio },
+          () =>
+            executarFazerPedidoSaga({
+              usuarioId: req.authUser!.id,
+              itens,
+              observacao,
+              turnoId,
+            })
+        );
         if (!resultado.ok) {
           const httpStatus = resultado.codigoErro === 'SERVICO_INDISPONIVEL' ? 503 : 422;
           return res.status(httpStatus).json(resultado);

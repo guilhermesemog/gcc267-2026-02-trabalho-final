@@ -1,13 +1,52 @@
 import { randomBytes } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Pool } from 'pg';
-import { CategoriaRefeicao, Comanda, ItemComanda, Refeicao, StatusComanda } from '../../types/ru';
+import {
+  Cardapio,
+  CategoriaComensal,
+  CategoriaRefeicao,
+  Comanda,
+  ItemComanda,
+  derivarCategoriaComensal,
+  PrecosPorCategoria,
+  Prato,
+  Refeicao,
+  RefeicaoCardapio,
+  StatusComanda,
+} from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
 import { SQL_CRIAR_OUTBOX } from '../readmodel/outbox';
 
 // Armazenamento isolado em memória (fallback quando DATABASE_URL_PEDIDO não estiver definida)
 const cardapioStore = new Map<string, Refeicao>();
 const comandasStore = new Map<string, Comanda>();
+// BR-02: modelo canônico em memória, espelhando pratos/cardapios/cardapio_itens/precos.
+const pratosStore = new Map<string, Prato>();
+const cardapiosStore = new Map<string, Cardapio>();
+const itensCardapioStore = new Map<string, Map<string, boolean>>();
+const precosCardapioStore = new Map<string, PrecosPorCategoria>();
 let sequenciaComanda = 104;
+
+/**
+ * BR-02: o orquestrador da SAGA não conhece categorias. A rota HTTP informa o vínculo e a
+ * data/refeição em um contexto assíncrono, e `montarItensComanda` o consulta. Evita estado
+ * global entre requisições (AsyncLocalStorage) e mantém a fronteira dos contextos intacta.
+ */
+interface ContextoComensalPedido {
+  vinculo?: string;
+  data?: string;
+  refeicao?: RefeicaoCardapio;
+}
+
+const contextoComensal = new AsyncLocalStorage<ContextoComensalPedido>();
+
+export function executarComContextoPedido<T>(
+  contexto: ContextoComensalPedido,
+  executar: () => Promise<T>
+): Promise<T> {
+  return contextoComensal.run(contexto, executar);
+}
+
 
 const seedCardapio: Refeicao[] = [
   {
@@ -75,6 +114,43 @@ for (const item of seedCardapio) {
 }
 
 const agoraIso = () => new Date().toISOString();
+const hojeIso = () => new Date().toISOString().slice(0, 10);
+/** ID determinístico: permite seed e reexecuções idempotentes sem duplicar o cardápio do dia. */
+const idCardapio = (data: string, refeicao: RefeicaoCardapio) =>
+  `cardapio-${data}-${refeicao === 'almoço' ? 'almoco' : 'jantar'}`;
+
+function semearModeloCardapioMemoria(): void {
+  for (const item of seedCardapio) {
+    pratosStore.set(item.id, {
+      id: item.id,
+      nome: item.nome,
+      descricao: item.descricao,
+      categoria: item.categoria,
+      disponivel: item.disponivel,
+      calorias: item.calorias,
+      imagemUrl: item.imagemUrl,
+    });
+  }
+
+  const data = hojeIso();
+  for (const refeicao of ['almoço', 'jantar'] as const) {
+    const id = idCardapio(data, refeicao);
+    cardapiosStore.set(id, { id, data, refeicao, criadoEm: agoraIso() });
+    const itens = new Map<string, boolean>();
+    for (const item of seedCardapio) {
+      itens.set(item.id, true);
+    }
+    itensCardapioStore.set(id, itens);
+    // ADR-012: um preço explícito por categoria no cardápio; o seed preserva os valores atuais.
+    precosCardapioStore.set(id, {
+      ALUNO: 11.5,
+      SERVIDOR: 11.5,
+      VISITANTE: 11.5,
+    });
+  }
+}
+
+semearModeloCardapioMemoria();
 
 const seedComandas: Comanda[] = [
   {
@@ -163,6 +239,65 @@ interface ComandaItemRow {
   subtotal: number;
 }
 
+interface PratoRow {
+  id: string;
+  nome: string;
+  descricao: string;
+  categoria: CategoriaRefeicao;
+  disponivel: boolean;
+  calorias: number | null;
+  imagem_url: string | null;
+}
+
+interface CardapioRow {
+  id: string;
+  data: Date | string;
+  refeicao: RefeicaoCardapio;
+  criado_em: Date | string;
+}
+
+interface PrecoRow {
+  categoria: CategoriaComensal;
+  valor: number;
+}
+
+function dataIso(value: Date | string): string {
+  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  return String(value).slice(0, 10);
+}
+
+function mapPrato(row: PratoRow): Prato {
+  return {
+    id: row.id,
+    nome: row.nome,
+    descricao: row.descricao,
+    categoria: row.categoria,
+    disponivel: Boolean(row.disponivel),
+    calorias: row.calorias !== null ? Number(row.calorias) : undefined,
+    imagemUrl: row.imagem_url || undefined,
+  };
+}
+
+function mapCardapio(row: CardapioRow): Cardapio {
+  return {
+    id: row.id,
+    data: dataIso(row.data),
+    refeicao: row.refeicao,
+    criadoEm: new Date(row.criado_em).toISOString(),
+  };
+}
+
+/** Converte as linhas de `precos` no mapa exposto aos clientes. */
+function mapPrecos(rows: PrecoRow[]): PrecosPorCategoria {
+  const precos: PrecosPorCategoria = {};
+  for (const row of rows) {
+    if (row.categoria === 'ALUNO' || row.categoria === 'SERVIDOR' || row.categoria === 'VISITANTE') {
+      precos[row.categoria] = Number(row.valor);
+    }
+  }
+  return precos;
+}
+
 function mapRefeicao(row: RefeicaoRow): Refeicao {
   return {
     id: row.id,
@@ -212,6 +347,87 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
         criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `);
+
+    // BR-02 / ADR-012: cardápio por data+refeição, pratos e preço explícito por categoria.
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS pratos (
+        id TEXT PRIMARY KEY,
+        nome TEXT NOT NULL,
+        descricao TEXT NOT NULL,
+        categoria TEXT NOT NULL,
+        disponivel BOOLEAN NOT NULL DEFAULT TRUE,
+        calorias INTEGER,
+        imagem_url TEXT,
+        criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS cardapios (
+        id TEXT PRIMARY KEY,
+        data DATE NOT NULL,
+        refeicao TEXT NOT NULL,
+        criado_em TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (data, refeicao)
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS cardapio_itens (
+        id SERIAL PRIMARY KEY,
+        cardapio_id TEXT NOT NULL REFERENCES cardapios(id) ON DELETE CASCADE,
+        prato_id TEXT NOT NULL REFERENCES pratos(id) ON DELETE CASCADE,
+        disponivel BOOLEAN NOT NULL DEFAULT TRUE,
+        UNIQUE (cardapio_id, prato_id)
+      );
+    `);
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS precos (
+        cardapio_id TEXT NOT NULL REFERENCES cardapios(id) ON DELETE CASCADE,
+        categoria TEXT NOT NULL,
+        valor DOUBLE PRECISION NOT NULL CHECK (valor >= 0),
+        PRIMARY KEY (cardapio_id, categoria)
+      );
+    `);
+
+    // Seed idempotente: ON CONFLICT DO NOTHING preserva alterações feitas pelo operador.
+    for (const prato of seedCardapio) {
+      await client.query(
+        `INSERT INTO pratos (id, nome, descricao, categoria, disponivel, calorias, imagem_url)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          prato.id,
+          prato.nome,
+          prato.descricao,
+          prato.categoria,
+          prato.disponivel,
+          prato.calorias ?? null,
+          prato.imagemUrl ?? null,
+        ]
+      );
+    }
+    const hoje = hojeIso();
+    for (const refeicao of ['almoço', 'jantar'] as const) {
+      const cardapioId = idCardapio(hoje, refeicao);
+      await client.query(
+        `INSERT INTO cardapios (id, data, refeicao) VALUES ($1, $2, $3)
+         ON CONFLICT (id) DO NOTHING`,
+        [cardapioId, hoje, refeicao]
+      );
+      for (const prato of seedCardapio) {
+        await client.query(
+          `INSERT INTO cardapio_itens (cardapio_id, prato_id, disponivel)
+           VALUES ($1, $2, TRUE) ON CONFLICT (cardapio_id, prato_id) DO NOTHING`,
+          [cardapioId, prato.id]
+        );
+      }
+      for (const categoria of ['ALUNO', 'SERVIDOR', 'VISITANTE'] as CategoriaComensal[]) {
+        await client.query(
+          `INSERT INTO precos (cardapio_id, categoria, valor) VALUES ($1, $2, $3)
+           ON CONFLICT (cardapio_id, categoria) DO NOTHING`,
+          [cardapioId, categoria, 11.5]
+        );
+      }
+    }
 
     await client.query(`
       CREATE TABLE IF NOT EXISTS comandas (
@@ -324,6 +540,215 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
   }
 }
 
+/** Prato → visão de cardápio usada pela UI e pelos contratos antigos. */
+function pratoParaRefeicao(
+  prato: Prato,
+  precos: PrecosPorCategoria,
+  cardapioId: string,
+  data: string,
+  refeicao: RefeicaoCardapio,
+  disponivelNoCardapio = true
+): Refeicao {
+  return {
+    id: prato.id,
+    nome: prato.nome,
+    descricao: prato.descricao,
+    categoria: prato.categoria,
+    preco: precos.ALUNO ?? Object.values(precos)[0] ?? 0,
+    disponivel: prato.disponivel && disponivelNoCardapio,
+    calorias: prato.calorias,
+    imagemUrl: prato.imagemUrl,
+    precos: { ...precos },
+    data,
+    refeicao,
+    cardapioId,
+  };
+}
+
+async function obterCardapioAlvo(data: string, refeicao: RefeicaoCardapio): Promise<Cardapio | undefined> {
+  const pool = getContextPool('pedido');
+  if (!pool) return cardapiosStore.get(idCardapio(data, refeicao));
+  const res = await pool.query<CardapioRow>(
+    `SELECT id, data, refeicao, criado_em FROM cardapios WHERE data = $1 AND refeicao = $2`,
+    [data, refeicao]
+  );
+  return res.rows[0] ? mapCardapio(res.rows[0]) : undefined;
+}
+
+async function obterPrato(pratoId: string): Promise<Prato | undefined> {
+  const pool = getContextPool('pedido');
+  if (!pool) return pratosStore.get(pratoId);
+  const res = await pool.query<PratoRow>(
+    `SELECT id, nome, descricao, categoria, disponivel, calorias, imagem_url
+     FROM pratos WHERE id = $1`,
+    [pratoId]
+  );
+  return res.rows[0] ? mapPrato(res.rows[0]) : undefined;
+}
+
+async function obterPrecosCardapio(cardapioId: string): Promise<PrecosPorCategoria> {
+  const pool = getContextPool('pedido');
+  if (!pool) return { ...(precosCardapioStore.get(cardapioId) || {}) };
+  const res = await pool.query<PrecoRow>(
+    `SELECT categoria, valor FROM precos WHERE cardapio_id = $1`,
+    [cardapioId]
+  );
+  return mapPrecos(res.rows);
+}
+
+async function obterItemCardapio(
+  cardapioId: string,
+  pratoId: string
+): Promise<{ prato: Prato; disponivel: boolean } | undefined> {
+  const pool = getContextPool('pedido');
+  if (!pool) {
+    const prato = pratosStore.get(pratoId);
+    const itens = itensCardapioStore.get(cardapioId);
+    if (!prato || !itens?.has(pratoId)) return undefined;
+    return { prato, disponivel: itens.get(pratoId) !== false };
+  }
+  const res = await pool.query<PratoRow & { disponivel_item: boolean }>(
+    `SELECT p.id, p.nome, p.descricao, p.categoria, p.disponivel, p.calorias, p.imagem_url,
+            ci.disponivel AS disponivel_item
+     FROM cardapio_itens ci
+     JOIN pratos p ON p.id = ci.prato_id
+     WHERE ci.cardapio_id = $1 AND ci.prato_id = $2`,
+    [cardapioId, pratoId]
+  );
+  if (!res.rows[0]) return undefined;
+  return { prato: mapPrato(res.rows[0]), disponivel: Boolean(res.rows[0].disponivel_item) };
+}
+
+async function definirDisponibilidadePrato(pratoId: string, disponivel: boolean): Promise<Prato | undefined> {
+  const pool = getContextPool('pedido');
+  if (!pool) {
+    const prato = pratosStore.get(pratoId);
+    if (!prato) return undefined;
+    const atualizado = { ...prato, disponivel };
+    pratosStore.set(pratoId, atualizado);
+    return atualizado;
+  }
+  const res = await pool.query<PratoRow>(
+    `UPDATE pratos SET disponivel = $2 WHERE id = $1
+     RETURNING id, nome, descricao, categoria, disponivel, calorias, imagem_url`,
+    [pratoId, disponivel]
+  );
+  return res.rows[0] ? mapPrato(res.rows[0]) : undefined;
+}
+
+/** Espelha o cadastro legado no modelo BR-02 para que a UI gestora continue funcionando. */
+async function adicionarPratoAosCardapiosDoDia(pratoId: string, preco: number): Promise<void> {
+  const data = hojeIso();
+  const ids = (['almoço', 'jantar'] as const).map((refeicao) => idCardapio(data, refeicao));
+  const pool = getContextPool('pedido');
+  if (!pool) {
+    for (const id of ids) {
+      if (!cardapiosStore.has(id)) {
+        cardapiosStore.set(id, {
+          id,
+          data,
+          refeicao: id.includes('jantar') ? 'jantar' : 'almoço',
+          criadoEm: agoraIso(),
+        });
+        precosCardapioStore.set(id, { ALUNO: preco, SERVIDOR: preco, VISITANTE: preco });
+      }
+      const itens = itensCardapioStore.get(id) || new Map<string, boolean>();
+      itens.set(pratoId, true);
+      itensCardapioStore.set(id, itens);
+    }
+    return;
+  }
+  for (const refeicao of ['almoço', 'jantar'] as const) {
+    const id = idCardapio(data, refeicao);
+    await pool.query(
+      `INSERT INTO cardapios (id, data, refeicao) VALUES ($1, $2, $3) ON CONFLICT (id) DO NOTHING`,
+      [id, data, refeicao]
+    );
+    for (const categoria of ['ALUNO', 'SERVIDOR', 'VISITANTE'] as CategoriaComensal[]) {
+      await pool.query(
+        `INSERT INTO precos (cardapio_id, categoria, valor) VALUES ($1, $2, $3)
+         ON CONFLICT (cardapio_id, categoria) DO NOTHING`,
+        [id, categoria, preco]
+      );
+    }
+    await pool.query(
+      `INSERT INTO cardapio_itens (cardapio_id, prato_id, disponivel) VALUES ($1, $2, TRUE)
+       ON CONFLICT (cardapio_id, prato_id) DO NOTHING`,
+      [id, pratoId]
+    );
+  }
+}
+
+async function definirPrecoNosCardapiosDoDia(preco: number): Promise<void> {
+  const ids = (['almoço', 'jantar'] as const).map((refeicao) =>
+    idCardapio(hojeIso(), refeicao)
+  );
+  const pool = getContextPool('pedido');
+  if (!pool) {
+    for (const id of ids) {
+      const precos = precosCardapioStore.get(id);
+      if (precos) {
+        precosCardapioStore.set(id, { ALUNO: preco, SERVIDOR: preco, VISITANTE: preco });
+      }
+    }
+    return;
+  }
+  await pool.query(`UPDATE precos SET valor = $1 WHERE cardapio_id = ANY($2::text[])`, [preco, ids]);
+}
+
+async function atualizarPratoLegado(
+  pratoId: string,
+  input: {
+    nome: string;
+    descricao: string;
+    categoria: CategoriaRefeicao;
+    calorias?: number;
+    disponivel?: boolean;
+  }
+): Promise<void> {
+  const pool = getContextPool('pedido');
+  if (!pool) {
+    const prato = pratosStore.get(pratoId);
+    if (prato) {
+      pratosStore.set(pratoId, {
+        ...prato,
+        nome: input.nome,
+        descricao: input.descricao,
+        categoria: input.categoria,
+        calorias: input.calorias,
+        disponivel: typeof input.disponivel === 'boolean' ? input.disponivel : prato.disponivel,
+      });
+    }
+    return;
+  }
+  await pool.query(
+    `UPDATE pratos SET nome = $2, descricao = $3, categoria = $4, calorias = $5,
+            disponivel = COALESCE($6, disponivel)
+     WHERE id = $1`,
+    [
+      pratoId,
+      input.nome,
+      input.descricao,
+      input.categoria,
+      input.calorias ?? null,
+      typeof input.disponivel === 'boolean' ? input.disponivel : null,
+    ]
+  );
+}
+
+async function removerPrato(pratoId: string): Promise<boolean> {
+  const pool = getContextPool('pedido');
+  if (!pool) {
+    if (!pratosStore.delete(pratoId)) return false;
+    for (const itens of itensCardapioStore.values()) {
+      itens.delete(pratoId);
+    }
+    return true;
+  }
+  const res = await pool.query(`DELETE FROM pratos WHERE id = $1`, [pratoId]);
+  return (res.rowCount ?? 0) > 0;
+}
+
 export const pedidoContext = {
   async init(): Promise<void> {
     const pool = getContextPool('pedido');
@@ -332,17 +757,177 @@ export const pedidoContext = {
     }
   },
 
-  async listarCardapio(): Promise<Refeicao[]> {
+  /** Sem filtro devolve o cardápio de hoje (almoço), contrato mantido para a UI atual. */
+  async listarCardapio(
+    filtro: { data?: string; refeicao?: RefeicaoCardapio } = {}
+  ): Promise<Refeicao[]> {
+    const data = filtro.data || hojeIso();
+    const refeicao = filtro.refeicao || 'almoço';
+    const cardapio = await obterCardapioAlvo(data, refeicao);
+    if (!cardapio) return [];
+    const precos = await obterPrecosCardapio(cardapio.id);
+
     const pool = getContextPool('pedido');
     if (!pool) {
-      return Array.from(cardapioStore.values());
+      const itens = itensCardapioStore.get(cardapio.id) || new Map<string, boolean>();
+      return Array.from(itens.entries())
+        .map(([pratoId, disponivelItem]) => {
+          const prato = pratosStore.get(pratoId);
+          return prato
+            ? pratoParaRefeicao(prato, precos, cardapio.id, data, refeicao, disponivelItem)
+            : undefined;
+        })
+        .filter((item): item is Refeicao => Boolean(item));
     }
-    const res = await pool.query<RefeicaoRow>(
-      `SELECT id, nome, descricao, categoria, preco, disponivel, calorias, imagem_url
-       FROM refeicoes
-       ORDER BY criado_em ASC, id ASC`
+
+    const res = await pool.query<PratoRow & { disponivel_item: boolean }>(
+      `SELECT p.id, p.nome, p.descricao, p.categoria, p.disponivel, p.calorias, p.imagem_url,
+              ci.disponivel AS disponivel_item
+       FROM cardapio_itens ci
+       JOIN pratos p ON p.id = ci.prato_id
+       WHERE ci.cardapio_id = $1
+       ORDER BY ci.id ASC, p.id ASC`,
+      [cardapio.id]
     );
-    return res.rows.map(mapRefeicao);
+    return res.rows.map((row) =>
+      pratoParaRefeicao(
+        mapPrato(row),
+        precos,
+        cardapio.id,
+        cardapio.data,
+        cardapio.refeicao,
+        Boolean(row.disponivel_item)
+      )
+    );
+  },
+
+  async listarPratos(): Promise<Prato[]> {
+    const pool = getContextPool('pedido');
+    if (!pool) {
+      return Array.from(pratosStore.values()).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+    }
+    const res = await pool.query<PratoRow>(
+      `SELECT id, nome, descricao, categoria, disponivel, calorias, imagem_url
+       FROM pratos ORDER BY criado_em ASC, id ASC`
+    );
+    return res.rows.map(mapPrato);
+  },
+
+  async cadastrarPrato(input: {
+    nome: string;
+    descricao: string;
+    categoria: CategoriaRefeicao;
+    calorias?: number;
+    imagemUrl?: string;
+  }): Promise<Prato> {
+    const nomeLimpo = input.nome.trim();
+    const existentes = await this.listarPratos();
+    if (existentes.some((p) => p.nome.trim().toLowerCase() === nomeLimpo.toLowerCase())) {
+      throw Object.assign(new Error(`Já existe um prato chamado "${nomeLimpo}".`), {
+        status: 409,
+        code: 'PRATO_DUPLICADO',
+      });
+    }
+
+    const id = `prato-${String(existentes.length + 1).padStart(2, '0')}-${Date.now().toString(36).slice(-4)}`;
+    const prato: Prato = {
+      id,
+      nome: nomeLimpo,
+      descricao: input.descricao.trim(),
+      categoria: input.categoria,
+      disponivel: true,
+      calorias: input.calorias,
+      imagemUrl: input.imagemUrl,
+    };
+    const pool = getContextPool('pedido');
+    if (!pool) {
+      pratosStore.set(id, prato);
+      return prato;
+    }
+    const res = await pool.query<PratoRow>(
+      `INSERT INTO pratos (id, nome, descricao, categoria, disponivel, calorias, imagem_url)
+       VALUES ($1, $2, $3, $4, TRUE, $5, $6)
+       RETURNING id, nome, descricao, categoria, disponivel, calorias, imagem_url`,
+      [id, prato.nome, prato.descricao, prato.categoria, prato.calorias ?? null, prato.imagemUrl ?? null]
+    );
+    return mapPrato(res.rows[0]);
+  },
+
+  /** Cria (ou remonta, de forma idempotente) o cardápio de uma data/refeição. */
+  async criarCardapio(input: {
+    data: string;
+    refeicao: RefeicaoCardapio;
+    itens: string[];
+    precos: PrecosPorCategoria;
+  }): Promise<Cardapio> {
+    const precos: PrecosPorCategoria = {};
+    for (const [categoria, valor] of Object.entries(input.precos)) {
+      if (
+        (categoria === 'ALUNO' || categoria === 'SERVIDOR' || categoria === 'VISITANTE') &&
+        typeof valor === 'number' &&
+        Number.isFinite(valor) &&
+        valor >= 0
+      ) {
+        precos[categoria as CategoriaComensal] = Number(valor.toFixed(2));
+      }
+    }
+    const itens = Array.from(new Set(input.itens));
+    for (const pratoId of itens) {
+      if (!(await obterPrato(pratoId))) {
+        throw Object.assign(new Error(`Prato ${pratoId} não encontrado.`), {
+          status: 404,
+          code: 'PRATO_NAO_ENCONTRADO',
+        });
+      }
+    }
+
+    const cardapio: Cardapio = {
+      id: idCardapio(input.data, input.refeicao),
+      data: input.data,
+      refeicao: input.refeicao,
+      criadoEm: agoraIso(),
+    };
+    const pool = getContextPool('pedido');
+    if (!pool) {
+      cardapiosStore.set(cardapio.id, cardapio);
+      itensCardapioStore.set(
+        cardapio.id,
+        new Map(itens.map((pratoId) => [pratoId, true]))
+      );
+      precosCardapioStore.set(cardapio.id, precos);
+      return cardapio;
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `INSERT INTO cardapios (id, data, refeicao) VALUES ($1, $2, $3)
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, refeicao = EXCLUDED.refeicao`,
+        [cardapio.id, cardapio.data, cardapio.refeicao]
+      );
+      await client.query('DELETE FROM cardapio_itens WHERE cardapio_id = $1', [cardapio.id]);
+      await client.query('DELETE FROM precos WHERE cardapio_id = $1', [cardapio.id]);
+      for (const pratoId of itens) {
+        await client.query(
+          `INSERT INTO cardapio_itens (cardapio_id, prato_id, disponivel) VALUES ($1, $2, TRUE)`,
+          [cardapio.id, pratoId]
+        );
+      }
+      for (const [categoria, valor] of Object.entries(precos)) {
+        await client.query(
+          `INSERT INTO precos (cardapio_id, categoria, valor) VALUES ($1, $2, $3)`,
+          [cardapio.id, categoria, valor]
+        );
+      }
+      await client.query('COMMIT');
+      return cardapio;
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   },
 
   async obterRefeicao(id: string): Promise<Refeicao | undefined> {
@@ -391,6 +976,16 @@ export const pedidoContext = {
         calorias: input.calorias,
       };
       cardapioStore.set(id, nova);
+      pratosStore.set(id, {
+        id,
+        nome: nova.nome,
+        descricao: nova.descricao,
+        categoria: nova.categoria,
+        disponivel: true,
+        calorias: nova.calorias,
+        imagemUrl: nova.imagemUrl,
+      });
+      await adicionarPratoAosCardapiosDoDia(id, nova.preco);
       return nova;
     }
 
@@ -422,27 +1017,72 @@ export const pedidoContext = {
         input.calorias ?? null,
       ]
     );
+    await pool.query(
+      `INSERT INTO pratos (id, nome, descricao, categoria, disponivel, calorias, imagem_url)
+       VALUES ($1, $2, $3, $4, TRUE, $5, NULL) ON CONFLICT (id) DO NOTHING`,
+      [
+        id,
+        res.rows[0].nome,
+        res.rows[0].descricao,
+        res.rows[0].categoria,
+        res.rows[0].calorias ?? null,
+      ]
+    );
+    await adicionarPratoAosCardapiosDoDia(id, Number(res.rows[0].preco));
     return mapRefeicao(res.rows[0]);
   },
 
   async alternarDisponibilidade(id: string): Promise<Refeicao | null> {
+    const prato = await obterPrato(id);
+    const disponivelPrato = prato
+      ? (await definirDisponibilidadePrato(id, !prato.disponivel))?.disponivel
+      : undefined;
     const pool = getContextPool('pedido');
+
     if (!pool) {
       const item = cardapioStore.get(id);
-      if (!item) return null;
-      const atualizado: Refeicao = { ...item, disponivel: !item.disponivel };
+      if (!item) {
+        if (!prato || typeof disponivelPrato !== 'boolean') return null;
+        return {
+          id: prato.id,
+          nome: prato.nome,
+          descricao: prato.descricao,
+          categoria: prato.categoria,
+          preco: 0,
+          disponivel: disponivelPrato,
+          calorias: prato.calorias,
+          imagemUrl: prato.imagemUrl,
+        };
+      }
+      const atualizado: Refeicao = {
+        ...item,
+        disponivel: typeof disponivelPrato === 'boolean' ? disponivelPrato : !item.disponivel,
+      };
       cardapioStore.set(id, atualizado);
       return atualizado;
     }
 
     const res = await pool.query<RefeicaoRow>(
       `UPDATE refeicoes
-       SET disponivel = NOT disponivel
+       SET disponivel = COALESCE($2, NOT disponivel)
        WHERE id = $1
        RETURNING id, nome, descricao, categoria, preco, disponivel, calorias, imagem_url`,
-      [id]
+      [id, typeof disponivelPrato === 'boolean' ? disponivelPrato : null]
     );
-    return res.rows[0] ? mapRefeicao(res.rows[0]) : null;
+    if (res.rows[0]) return mapRefeicao(res.rows[0]);
+    if (prato && typeof disponivelPrato === 'boolean') {
+      return {
+        id: prato.id,
+        nome: prato.nome,
+        descricao: prato.descricao,
+        categoria: prato.categoria,
+        preco: 0,
+        disponivel: disponivelPrato,
+        calorias: prato.calorias,
+        imagemUrl: prato.imagemUrl,
+      };
+    }
+    return null;
   },
 
   async editarRefeicao(
@@ -483,6 +1123,14 @@ export const pedidoContext = {
         disponivel: typeof input.disponivel === 'boolean' ? input.disponivel : existente.disponivel,
       };
       cardapioStore.set(id, atualizado);
+      await atualizarPratoLegado(id, {
+        nome: nomeLimpo,
+        descricao: input.descricao.trim(),
+        categoria: input.categoria,
+        calorias: input.calorias,
+        disponivel: input.disponivel,
+      });
+      await definirPrecoNosCardapiosDoDia(atualizado.preco);
       return atualizado;
     }
 
@@ -517,23 +1165,60 @@ export const pedidoContext = {
         typeof input.disponivel === 'boolean' ? input.disponivel : null,
       ]
     );
-    return res.rows[0] ? mapRefeicao(res.rows[0]) : null;
+    if (res.rows[0]) {
+      await atualizarPratoLegado(id, {
+        nome: nomeLimpo,
+        descricao: input.descricao.trim(),
+        categoria: input.categoria,
+        calorias: input.calorias,
+        disponivel: input.disponivel,
+      });
+      await definirPrecoNosCardapiosDoDia(Number(res.rows[0].preco));
+      return mapRefeicao(res.rows[0]);
+    }
+    return null;
   },
 
   async removerRefeicao(id: string): Promise<boolean> {
     const pool = getContextPool('pedido');
     if (!pool) {
-      return cardapioStore.delete(id);
+      const removida = cardapioStore.delete(id);
+      await removerPrato(id);
+      return removida;
     }
     const res = await pool.query(`DELETE FROM refeicoes WHERE id = $1`, [id]);
-    return (res.rowCount ?? 0) > 0;
+    if ((res.rowCount ?? 0) > 0) {
+      await removerPrato(id);
+      return true;
+    }
+    return false;
   },
 
-  async montarItensComanda(solicitados: Array<{ refeicaoId: string; quantidade: number }>): Promise<{
+  /**
+   * BR-02: valida cada item contra o cardápio da data/refeição e aplica o preço da categoria.
+   * Chamado antes de criar a comanda, reservar porção ou cobrar — a recusa não tem efeito colateral.
+   */
+  async montarItensComanda(
+    solicitados: Array<{ refeicaoId: string; quantidade: number }>,
+    opcoes: {
+      categoriaComensal?: CategoriaComensal;
+      data?: string;
+      refeicao?: RefeicaoCardapio;
+    } = {}
+  ): Promise<{
     itens: ItemComanda[];
     total: number;
   }> {
+    const contexto = contextoComensal.getStore() || {};
+    const data = opcoes.data || contexto.data || hojeIso();
+    const refeicao = opcoes.refeicao || contexto.refeicao || 'almoço';
+    const categoria =
+      opcoes.categoriaComensal ||
+      (contexto.vinculo ? derivarCategoriaComensal(contexto.vinculo) : 'ALUNO');
+    const cardapio = await obterCardapioAlvo(data, refeicao);
+    const precos = cardapio ? await obterPrecosCardapio(cardapio.id) : {};
     const itens: ItemComanda[] = [];
+
     for (const sol of solicitados) {
       if (!Number.isInteger(sol.quantidade) || sol.quantidade <= 0 || sol.quantidade > 50) {
         throw Object.assign(
@@ -541,25 +1226,44 @@ export const pedidoContext = {
           { status: 400, code: 'QUANTIDADE_INVALIDA' }
         );
       }
-      const refeicao = await this.obterRefeicao(sol.refeicaoId);
-      if (!refeicao) {
+
+      const itemCardapio = cardapio
+        ? await obterItemCardapio(cardapio.id, sol.refeicaoId)
+        : undefined;
+      if (!itemCardapio) {
+        const pratoExiste = Boolean(await obterPrato(sol.refeicaoId));
         throw Object.assign(
-          new Error('Um ou mais itens selecionados foram removidos do cardápio. Atualize a página e revise sua comanda.'),
-          { status: 409, code: 'ITEM_REMOVIDO' }
+          new Error(
+            pratoExiste
+              ? 'Este item não está no cardápio da data/refeição selecionada. Nenhuma cobrança foi realizada.'
+              : 'Um ou mais itens selecionados foram removidos do cardápio. Atualize a página e revise sua comanda.'
+          ),
+          { status: 409, code: pratoExiste ? 'ITEM_FORA_DO_CARDAPIO' : 'ITEM_REMOVIDO' }
         );
       }
-      if (!refeicao.disponivel) {
+      if (!itemCardapio.prato.disponivel || !itemCardapio.disponivel) {
         throw Object.assign(
-          new Error(`"${refeicao.nome}" ficou indisponível no cardápio de hoje. Nenhuma cobrança foi realizada.`),
+          new Error(`"${itemCardapio.prato.nome}" ficou indisponível no cardápio. Nenhuma cobrança foi realizada.`),
           { status: 409, code: 'ITEM_INDISPONIVEL' }
         );
       }
-      const subtotal = Number((refeicao.preco * sol.quantidade).toFixed(2));
+
+      const preco = precos[categoria];
+      if (typeof preco !== 'number' || !Number.isFinite(preco)) {
+        throw Object.assign(
+          new Error(
+            `Não há preço cadastrado para a categoria ${categoria} neste cardápio. Nenhuma porção foi reservada e nenhuma cobrança foi realizada.`
+          ),
+          { status: 422, code: 'PRECO_NAO_CADASTRADO' }
+        );
+      }
+
+      const subtotal = Number((preco * sol.quantidade).toFixed(2));
       itens.push({
-        refeicaoId: refeicao.id,
-        nome: refeicao.nome,
+        refeicaoId: itemCardapio.prato.id,
+        nome: itemCardapio.prato.nome,
         quantidade: sol.quantidade,
-        precoUnitario: refeicao.preco,
+        precoUnitario: preco,
         subtotal,
       });
     }

@@ -1,5 +1,37 @@
 export type CategoriaRefeicao = 'principal' | 'vegetariano' | 'sobremesa' | 'bebida' | 'acompanhamento';
 
+/** BR-02 / ADR-012: categoria do comensal, derivada do `vinculo` (não da role). */
+export type CategoriaComensal = 'ALUNO' | 'SERVIDOR' | 'VISITANTE';
+
+/** BR-02: um cardápio é sempre de uma data e de uma das duas refeições. */
+export type RefeicaoCardapio = 'almoço' | 'jantar';
+
+export type PrecosPorCategoria = Partial<Record<CategoriaComensal, number>>;
+
+/**
+ * Regra determinística e case-insensitive aprovada no ADR-012.
+ * "Discente" → ALUNO; "Docente"/"Técnico" → SERVIDOR; demais → VISITANTE.
+ */
+export function derivarCategoriaComensal(vinculo: string | undefined): CategoriaComensal {
+  const texto = (vinculo || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  if (texto.startsWith('discente')) return 'ALUNO';
+  if (texto.startsWith('docente') || texto.startsWith('tecnico')) return 'SERVIDOR';
+  return 'VISITANTE';
+}
+
+/** Preço published no cardápio para a categoria; `undefined` significa "sem preço cadastrado". */
+export function precoParaCategoria(
+  item: Pick<Refeicao, 'preco' | 'precos'>,
+  vinculo: string | undefined
+): number | undefined {
+  const valor = item.precos?.[derivarCategoriaComensal(vinculo)];
+  return typeof valor === 'number' ? valor : undefined;
+}
+
 export type RoleUsuario = 'aluno' | 'cozinha' | 'gestao';
 
 export interface UsuarioAutenticado {
@@ -21,15 +53,40 @@ export interface ContaAcessoInfo {
   gerenciadaPorAmbiente: boolean;
 }
 
+/** BR-02: prato é o cadastro base; o preço pertence ao cardápio, não ao prato. */
+export interface Prato {
+  id: string;
+  nome: string;
+  descricao: string;
+  categoria: CategoriaRefeicao;
+  disponivel: boolean;
+  calorias?: number;
+  imagemUrl?: string;
+}
+
+/** BR-02: cardápio de uma data/refeição (almoço ou jantar). */
+export interface Cardapio {
+  id: string;
+  data: string;
+  refeicao: RefeicaoCardapio;
+  criadoEm: string;
+}
+
 export interface Refeicao {
   id: string;
   nome: string;
   descricao: string;
   categoria: CategoriaRefeicao;
+  /** Preço legado de referência (mantém compatibilidade com a UI e os contratos antigos). */
   preco: number;
   disponivel: boolean;
   calorias?: number;
   imagemUrl?: string;
+  /** BR-02: preços explícitos por categoria do comensal neste cardápio. */
+  precos?: PrecosPorCategoria;
+  data?: string;
+  refeicao?: RefeicaoCardapio;
+  cardapioId?: string;
 }
 
 export interface ItemComanda {

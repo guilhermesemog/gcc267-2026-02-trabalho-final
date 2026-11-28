@@ -1,7 +1,14 @@
 import { Minus, Plus, Search, ShoppingBag, Trash2, UtensilsCrossed } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { FazerPedidoResponse, formatApiError } from '../api/client';
-import { CategoriaRefeicao, ExecucaoSaga, PerfilUsuario, Refeicao } from '../types/ru';
+import {
+  CategoriaRefeicao,
+  derivarCategoriaComensal,
+  ExecucaoSaga,
+  PerfilUsuario,
+  precoParaCategoria,
+  Refeicao,
+} from '../types/ru';
 import { CATEGORIA_LABEL, formatBRL } from '../utils/format';
 import { FeedbackBanner } from './FeedbackBanner';
 import { SagaTracePanel } from './SagaTracePanel';
@@ -71,6 +78,11 @@ export function CardapioPedidoView({
   const [busca, setBusca] = useState('');
   const [enviando, setEnviando] = useState(false);
 
+  // ADR-012: o preço exibido é o da categoria derivada do vínculo do comensal.
+  const categoriaComensal = derivarCategoriaComensal(perfilAtivo.vinculo);
+  const precoExibido = (item: Refeicao) =>
+    precoParaCategoria(item, perfilAtivo.vinculo) ?? item.preco;
+
   const itensFiltrados = useMemo(() => {
     const q = busca.trim().toLowerCase();
     return cardapio.filter((item) => {
@@ -88,9 +100,9 @@ export function CardapioPedidoView({
       .map((item) => ({
         refeicao: item,
         quantidade: quantidades[item.id],
-        subtotal: Number((item.preco * quantidades[item.id]).toFixed(2)),
+        subtotal: Number((precoExibido(item) * quantidades[item.id]).toFixed(2)),
       }));
-  }, [cardapio, quantidades]);
+  }, [cardapio, quantidades, perfilAtivo.vinculo]);
 
   const totalComanda = useMemo(
     () => Number(itensComanda.reduce((acc, row) => acc + row.subtotal, 0).toFixed(2)),
@@ -179,7 +191,11 @@ export function CardapioPedidoView({
             Cardápio fixo do dia
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Monte sua comanda a partir das refeições disponíveis hoje e finalize com cobrança direta na carteira digital.
+            Monte sua comanda a partir do cardápio do dia e finalize com cobrança direta na carteira digital.
+          </p>
+          <p className="mt-1 text-xs text-slate-500">
+            Valores da categoria <span className="font-medium text-slate-700">{categoriaComensal}</span>,
+            obtida do seu vínculo.
           </p>
         </div>
 
@@ -300,7 +316,7 @@ export function CardapioPedidoView({
 
                     <div className="flex items-center justify-between gap-4 border-t border-slate-100 px-5 py-3.5">
                       <span className="font-mono text-base font-semibold text-slate-900 tabular-nums">
-                        {formatBRL(item.preco)}
+                        {formatBRL(precoExibido(item))}
                       </span>
 
                       {!item.disponivel ? (
@@ -381,7 +397,7 @@ export function CardapioPedidoView({
                         {refeicao.nome}
                       </p>
                       <p className="text-xs text-slate-500 font-mono tabular-nums">
-                        {quantidade} × {formatBRL(refeicao.preco)}
+                        {quantidade} × {formatBRL(precoExibido(refeicao))}
                       </p>
                     </div>
                     <span className="font-mono text-sm font-medium text-slate-900 tabular-nums shrink-0">

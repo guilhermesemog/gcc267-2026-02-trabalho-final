@@ -5,7 +5,11 @@ import {
   ContaAcessoInfo,
   ExecucaoSaga,
   ItemPreparo,
+  PrecosPorCategoria,
+  Prato,
+  Cardapio,
   Refeicao,
+  RefeicaoCardapio,
   StatusPreparo,
   UsuarioAutenticado,
 } from '../types/ru';
@@ -122,7 +126,12 @@ export interface AuthSessionResponse {
 export interface FazerPedidoResponse {
   ok: boolean;
   httpStatus?: number;
-  codigoErro?: 'SERVICO_INDISPONIVEL' | 'SALDO_INSUFICIENTE' | 'SEM_VAGAS' | 'ESTORNADO';
+  codigoErro?:
+    | 'SERVICO_INDISPONIVEL'
+    | 'SALDO_INSUFICIENTE'
+    | 'SEM_VAGAS'
+    | 'ESTORNADO'
+    | 'PRECO_NAO_CADASTRADO';
   motivo?: string;
   comanda: Comanda;
   preparo?: ItemPreparo;
@@ -164,7 +173,41 @@ export const api = {
     }),
 
   // Cardápio
-  listarCardapio: () => requestJson<{ items: Refeicao[] }>('/api/pedido/cardapio'),
+  listarCardapio: (filtro?: { data?: string; refeicao?: RefeicaoCardapio }) => {
+    const params = new URLSearchParams();
+    if (filtro?.data) params.set('data', filtro.data);
+    if (filtro?.refeicao) params.set('refeicao', filtro.refeicao);
+    const query = params.toString();
+    return requestJson<{ items: Refeicao[] }>(
+      `/api/pedido/cardapio${query ? `?${query}` : ''}`
+    );
+  },
+
+  /** BR-02 / ADR-012: endpoints administrativos (RBAC de gestão no servidor). */
+  listarPratos: () => requestJson<{ pratos: Prato[] }>('/api/pedido/cardapio/pratos'),
+
+  cadastrarPrato: (body: {
+    nome: string;
+    descricao: string;
+    categoria: CategoriaRefeicao;
+    calorias?: number;
+    imagemUrl?: string;
+  }) =>
+    requestJson<{ prato: Prato }>('/api/pedido/cardapio/pratos', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  montarCardapio: (body: {
+    data: string;
+    refeicao: RefeicaoCardapio;
+    itens: string[];
+    precos: PrecosPorCategoria;
+  }) =>
+    requestJson<{ cardapio: Cardapio }>('/api/pedido/cardapio/montar', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   cadastrarRefeicao: (body: {
     nome: string;
@@ -229,6 +272,8 @@ export const api = {
   async fazerPedido(body: {
     itens: Array<{ refeicaoId: string; quantidade: number }>;
     observacao?: string;
+    data?: string;
+    refeicao?: RefeicaoCardapio;
   }): Promise<FazerPedidoResponse> {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (inMemoryToken) {

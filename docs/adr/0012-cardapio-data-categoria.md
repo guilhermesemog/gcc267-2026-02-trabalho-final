@@ -46,3 +46,19 @@ Adotar a opção 1 para a categoria e a opção (a) para o preço:
   negativo é testável sem depender do gateway.
 - É necessário migrar/seedar os dados atuais para que o cardápio por data/refeição não quebre os
   testes existentes.
+
+## Registro de implementação (BR-02)
+
+- Modelo criado no banco do Pedido: `pratos`, `cardapios` (`data` + `refeicao`, `UNIQUE`),
+  `cardapio_itens` (`UNIQUE (cardapio_id, prato_id)`) e `precos`
+  (`UNIQUE (cardapio_id, categoria)`, `valor >= 0`). Seed idempotente com `ON CONFLICT DO NOTHING`
+  para as datas/refeições de hoje, com 11,50 para as três categorias — o fluxo feliz anterior foi preservado.
+- A categoria é derivada no Pedido por `derivarCategoriaComensal(vinculo)`. A rota HTTP informa o
+  vínculo da sessão e a data/refeição ao contexto via `executarComContextoPedido`
+  (`AsyncLocalStorage` em `pedido.ts`), sem alterar a SAGA, a autenticação nem a tela de login.
+- `montarItensComanda` valida item/data/disponibilidade e preço **antes** de criar comanda, reservar
+  porção ou cobrar; a ausência de preço gera `PRECO_NAO_CADASTRADO` (HTTP 422).
+- Mesmo com um preço por cardápio/categoria (e não por prato), a tabela `refeicoes` e os endpoints
+  administrativos legados foram mantidos por compatibilidade e espelhados para `pratos`/cardápio do dia.
+- Limitação conhecida: o preço é do cardápio, não de cada prato; pratos de um mesmo cardápio
+  compartilham o valor da categoria, conforme o contrato `precos(cardapio_id, categoria, valor)`.
