@@ -146,6 +146,30 @@ export interface CarteiraSnapshot {
   perfil: PerfilUsuario;
   transacoes: TransacaoCarteira[];
   pagamentoIndisponivel: boolean;
+  /** ADR-015: evento do ledger compactado no snapshot (null = nenhuma compactação). */
+  snapshotEventoId?: string | null;
+  /** ADR-015: quantidade de eventos lidos após o snapshot para derivar o saldo. */
+  eventosAposSnapshot?: number;
+}
+
+/** Estado materializado do snapshot da carteira (ADR-015). */
+export interface EstadoSnapshotCarteira {
+  usuarioId: string;
+  /** Perfil com o saldo já derivado de snapshot + eventos posteriores. */
+  perfil: PerfilUsuario;
+  saldoSnapshot: number;
+  snapshotEventoId: string | null;
+  eventosAposSnapshot: number;
+  totalEventos: number;
+  saldoDerivado: number;
+}
+
+/** Resultado do replay explícito do saldo a partir do ledger (ADR-015). */
+export interface ResultadoReplayCarteira {
+  usuarioId: string;
+  saldo: number;
+  eventosReplayados: number;
+  snapshotEventoId: string | null;
 }
 
 /** Eventos contábeis imutáveis do ledger (RF-16 / base do Event Sourcing do D6). */

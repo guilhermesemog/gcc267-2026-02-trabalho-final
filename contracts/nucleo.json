@@ -1989,6 +1989,117 @@
           }
         }
       }
+    },
+    "/api/pagamento/carteira/{usuarioId}/reconstruir": {
+      "post": {
+        "summary": "Reconstrói o saldo da carteira a partir do ledger (gestão).",
+        "description": "Replay do saldo com snapshot nos eventos do ledger; o extrato transacoes_carteira não é alterado.",
+        "parameters": [
+          {
+            "name": "usuarioId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saldo reconstruído e snapshot regravado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "usuarioId",
+                    "saldo",
+                    "eventosReplayados"
+                  ],
+                  "properties": {
+                    "usuarioId": {
+                      "type": "string"
+                    },
+                    "saldo": {
+                      "type": "number"
+                    },
+                    "eventosReplayados": {
+                      "type": "number"
+                    },
+                    "snapshotEventoId": {
+                      "description": "ID do último evento compactado; nulo se a carteira não tiver eventos.",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Carteira não encontrada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

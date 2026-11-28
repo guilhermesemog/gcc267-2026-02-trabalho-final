@@ -38,7 +38,7 @@ O sistema encontra-se funcional de ponta a ponta como um monólito modular em **
   - Quando configurado (padrão no Docker Compose), cada contexto utiliza sua própria instância PostgreSQL (`Database per Service`), com criação automática de tabelas e carga inicial idempotente na subida do servidor.
   - Quando executado localmente sem variáveis de banco de dados, opera com armazenamento isolado em memória RAM por contexto.
 - **Turnos e reserva de porções (RF-17/RF-18)**: capacidade por turno, reserva idempotente por pedido, expiração de 10 min para reservas não pagas e liberação automática nas compensações. A SAGA reserva a porção **antes** de cobrar; sem vagas, a comanda vai para `FALHOU` e nada é debitado.
-- **Idempotência e ledger (RF-15/RF-16)**: cobrança e estorno registrados por `orderId + paymentAttemptId`, com chave única no banco; ledger append-only de créditos, débitos e estornos.
+- **Idempotência e ledger (RF-15/RF-16)**: cobrança e estorno registrados por `orderId + paymentAttemptId`, com chave única no banco; ledger append-only de créditos, débitos e estornos. No D6/ADR-015 ele é o event store da carteira: o saldo é derivado de snapshot (a cada 10 eventos) + eventos posteriores e pode ser recalculado por replay.
 - **Read model CQRS (RF-21/RF-22)**: projeção desnormalizada `readmodel.pedidos` em uma consulta só (pedido + pagamento + preparo), reconstruível por replay a partir de `readmodel.eventos`.
 - **Mensageria D4 (ADR-010)**: RabbitMQ com exchange `topic` (`ru.eventos`), fila própria (`ru.readmodel`) e DLQ (`ru.readmodel.dlq`) declaradas em código; eventos gravados em `outbox` na mesma transação do agregado, relay com retry e consumidor idempotente por `processed_messages(fila, event_id)` (entrega *at-least-once*, efeito único). Sem `RABBITMQ_URL`, o sistema usa `InMemoryBus` — `npm test` e E2E não exigem broker.
 
@@ -146,6 +146,7 @@ Endpoints adicionais:
 - `POST /api/preparo/balcao/retirada` (perfil `cozinha`) — valida o código único de retirada e impede retirada duplicada. O código aparece na tela de preparo do pedido.
 - `GET /api/bff/meus-pedidos` (perfil `aluno`) e `GET /api/bff/painel-turno/:turnoId` (perfis `cozinha`/`gestao`) — consulta agregada do read model.
 - `POST /api/bff/reconstruir` (perfil `gestao`) — limpa a projeção e reconstrói todos os pedidos a partir dos eventos; responde quantos eventos foram processados.
+- `POST /api/pagamento/carteira/:usuarioId/reconstruir` (perfil `gestao`, montado por `registrarRotasPagamento()` nos entry points de produção `services/nucleo.ts` e `services/pagamento.ts`) — recalcula o saldo da carteira do zero pelo ledger e regrava o snapshot, sem alterar o extrato (ADR-015).
 
 ### Cardápio por data/refeição e preço por categoria (BR-02 / ADR-012)
 

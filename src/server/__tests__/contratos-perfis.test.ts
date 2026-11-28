@@ -177,10 +177,12 @@ describe('BR-06 — contratos OpenAPI e perfis de serviço', () => {
         '/api/saga/fazer-pedido',
         '/api/saga/execucoes',
         '/api/bff/meus-pedidos',
+        '/api/pagamento/carteira/{usuarioId}/reconstruir',
       ],
       pagamento: [
         '/api/pagamento/carteira',
         '/api/pagamento/carteira/recarga',
+        '/api/pagamento/carteira/{usuarioId}/reconstruir',
         '/api/pagamento/servico-status',
         '/api/pagamento/simulacao-falha',
       ],
@@ -323,6 +325,36 @@ describe('BR-06 — contratos OpenAPI e perfis de serviço', () => {
       }
       if (noEnvAnterior === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = noEnvAnterior;
+    }
+  });
+
+  it('replay da carteira está nos contratos e responde nos perfis núcleo e pagamento', async () => {
+    const caminhoContrato = '/api/pagamento/carteira/{usuarioId}/reconstruir';
+    const caminho = '/api/pagamento/carteira/aluno-01/reconstruir';
+    for (const papel of ['nucleo', 'pagamento'] as const) {
+      const contrato = carregarContrato(papel);
+      const base = bases[papel]!;
+
+      const semToken = await request(base, 'POST', caminho);
+      expect(semToken.status, `${papel}: 401`).toBe(401);
+      validarResposta(contrato, 'post', caminhoContrato, 401, semToken.body);
+
+      const semPermissao = await request(base, 'POST', caminho, tokens.aluno);
+      expect(semPermissao.status, `${papel}: 403`).toBe(403);
+      validarResposta(contrato, 'post', caminhoContrato, 403, semPermissao.body);
+
+      const autorizado = await request(base, 'POST', caminho, tokens.gestor);
+      expect(autorizado.status, `${papel}: 200`).toBe(200);
+      validarResposta(contrato, 'post', caminhoContrato, 200, autorizado.body);
+
+      const inexistente = await request(
+        base,
+        'POST',
+        '/api/pagamento/carteira/usuario-inexistente/reconstruir',
+        tokens.gestor
+      );
+      expect(inexistente.status, `${papel}: 404`).toBe(404);
+      validarResposta(contrato, 'post', caminhoContrato, 404, inexistente.body);
     }
   });
 
