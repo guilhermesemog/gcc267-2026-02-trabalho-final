@@ -15,6 +15,21 @@ Plataforma web que integra as três frentes da operação de um restaurante univ
 
 Veja também a visão original do produto em [`docs/visao-produto.md`](docs/visao-produto.md).
 
+## Stack
+
+| Camada | Tecnologia | Detalhes |
+|---|---|---|
+| Backend | Node.js 22+, TypeScript (`tsx`), Express 4 | API REST e entry points por perfil em `services/` |
+| Frontend | React 19, Vite 6, Tailwind CSS 4, `lucide-react` | build estático em `dist/`, servido pelo Express |
+| Bancos | PostgreSQL 16 (driver `pg`) | três instâncias isoladas (*Database per Service*); fallback em memória sem `DATABASE_URL_*` |
+| Mensageria | RabbitMQ 3 (`amqplib`) | exchange `ru.eventos`, outbox transacional e DLQ; `InMemoryBus` sem `RABBITMQ_URL` |
+| Resiliência | `opossum` 10 | circuit breaker e retry nas chamadas HTTP entre serviços |
+| Observabilidade | Jaeger all-in-one 1.60 | spans OTLP/HTTP via `fetch` (sem SDK) e logs com `correlationId` |
+| Testes | Vitest 3, Playwright 1 | unitários/integração e E2E na porta 3100 |
+| Orquestração | Docker Compose v2 | três serviços web, três PostgreSQL, RabbitMQ e Jaeger |
+
+As versões efetivas estão fixadas em `package.json`, `Dockerfile` e `docker-compose.yml`.
+
 ## Estado atual do sistema
 
 O sistema encontra-se funcional de ponta a ponta como um monólito modular em **TypeScript (Node.js + Express + React/Vite/Tailwind CSS)** com **bancos de dados isolados por contexto delimitado (*Database per Service*)**:
@@ -91,7 +106,13 @@ mensagem duplicada. O aprofundamento manual de resiliência segue em
 
 ### Opção 1: Sistema completo com Docker Compose (recomendado)
 
-Pré-condição: Docker com o plugin Compose v2. Da raiz do repositório:
+Pré-condições:
+
+- Docker com o plugin Compose v2 (`docker compose version`);
+- portas livres no host: `3000`–`3002` (web), `5433`–`5435` (PostgreSQL), `5672`/`15672` (RabbitMQ) e `4318`/`16686` (Jaeger);
+- opcionalmente, copie `.env.example` para `.env` para ajustar portas/credenciais. Sem `.env`, os valores padrão do `docker-compose.yml` já são suficientes.
+
+Da raiz do repositório:
 
 ```bash
 docker compose up --build
@@ -149,6 +170,8 @@ curl -fsS http://127.0.0.1:3002/health/ready       # perfil preparo
 ```
 
 Na primeira execução, o servidor cria automaticamente os schemas/tabelas e insere o cardápio, contas iniciais, carteiras, pedidos e execuções SAGA de exemplo.
+
+> **Solução de problemas:** se um `npm run dev` antigo estiver ocupando a porta `3000`, encerre-o (ou ajuste `PORT`) antes de subir o Compose. Como os três processos web inicializam os contextos ao mesmo tempo, uma primeira subida pode registrar `duplicate key ... pg_type_typname_nsp_index` no log de um deles; o contêiner reinicia sozinho e conclui a inicialização. Se o `web-nucleo` ficar preso esperando a saúde dos demais, rode `docker compose up -d` novamente.
 
 ### Opção 2: Execução local com Node.js (sem Docker)
 
@@ -326,6 +349,8 @@ pendente de escolha de conta/provedor; a forma reproduzível de operar o sistema
 - [`docs/explicacoes/`](docs/explicacoes/) — resumo de cada desafio para a vitrine
 - [`docs/videos/roteiro.md`](docs/videos/roteiro.md) — roteiro de gravação do vídeo final (D8)
 - [`docs/briefs/`](docs/briefs/) — briefs dos requisitos pendentes para agentes operários
+- [`docs/agentes/`](docs/agentes/) — especificação de requisitos, persona do arquiteto, diretrizes e modelo de brief para agentes operários
+- [`docs/apresentacao/`](docs/apresentacao/) — documento técnico e slides da apresentação final (D8)
 - [`docs/progresso.md`](docs/progresso.md) — entregas, evidências, cobertura da rubrica e pendências
 - [`docs/abordagem-tdd.md`](docs/abordagem-tdd.md) — metodologia TDD, camadas de teste e histórico incremental vermelho → verde
 
