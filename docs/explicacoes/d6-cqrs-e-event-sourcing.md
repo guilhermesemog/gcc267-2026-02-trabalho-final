@@ -4,6 +4,8 @@
 
 **Por quê:** consultas de tela não devem exigir três bancos; o replay prova que a projeção é derivada dos eventos, não estado duplicado sem origem. Event Sourcing ficou restrito ao ledger por ser o agregado que exige auditabilidade financeira.
 
-**Evidência:** testes unitários e SQL comparam o estado antes e depois de `limparReadModel()` + `reconstruirReadModel()`.
+**Evidência:** testes unitários e SQL comparam o estado antes e depois de `limparReadModel()` + `reconstruirReadModel()`, e também o saldo da carteira antes/depois de `reconstruirSaldoCarteira()`.
 
-**Pendência:** o barramento ainda é em processo (BR-01); o saldo da carteira ainda é coluna calculada, não soma de eventos com snapshot.
+**Carteira (BR-07 / ADR-015):** o próprio `ledger` é o event store: `CREDITO_RECARREGADO`/`ESTORNO_EFETUADO` somam e `DEBITO_EFETUADO` subtrai. `carteiras.saldo` é o snapshot, acompanhado de `snapshot_evento_id`; `obterCarteira()` deriva o saldo de snapshot + eventos posteriores e compacta a cada 10 eventos na mesma transação do evento. `POST /api/pagamento/carteira/:usuarioId/reconstruir` (papel `gestao`) recalcula o saldo do zero por replay sem apagar o extrato (`transacoes_carteira` continua como projeção incremental).
+
+**Pendência:** o barramento ainda é em processo (BR-01). O endpoint de replay é registrado por `registrarRotasPagamento()` e, portanto, está disponível nos entry points de produção (`services/nucleo.ts` e `services/pagamento.ts`) e nos contratos OpenAPI correspondentes.

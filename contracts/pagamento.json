@@ -1,0 +1,1017 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "RU Digital — Pagamento",
+    "version": "1.0.0",
+    "description": "Carteira, recarga e injeção de falha. Token obtido no perfil núcleo (sessão compartilhada)."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3001"
+    }
+  ],
+  "x-service-role": "pagamento",
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/admin/gateway/falha": {
+      "post": {
+        "summary": "Nova (spec reduzida): configura o modo do gateway simulado (ADR-017).",
+        "description": "Também montado no perfil pagamento, onde a configuração é persistida. A flag booleana legada /api/pagamento/simulacao-falha continua valendo como alias.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["modo"],
+                "properties": {
+                  "modo": { "type": "string", "enum": ["normal", "recusar", "timeout"] }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Modo aplicado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["modo", "pagamentoIndisponivel"],
+                  "properties": {
+                    "modo": { "type": "string", "enum": ["normal", "recusar", "timeout"] },
+                    "pagamentoIndisponivel": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Modo de falha inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/live": {
+      "get": {
+        "summary": "Liveness do processo, independente de dependências.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Processo vivo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "summary": "Readiness por contexto (Pedido, Pagamento e Preparo).",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Todos os contextos disponíveis.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "ok",
+                    "mode",
+                    "databases",
+                    "contexts"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {
+                        "pedido": {
+                          "type": "string"
+                        },
+                        "pagamento": {
+                          "type": "string"
+                        },
+                        "preparo": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "contexts": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Algum contexto degradado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "ok",
+                    "mode",
+                    "databases",
+                    "contexts"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {
+                        "pedido": {
+                          "type": "string"
+                        },
+                        "pagamento": {
+                          "type": "string"
+                        },
+                        "preparo": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "contexts": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "Healthcheck público legado, mantido para compatibilidade.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Serviço disponível.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "persistence",
+                    "databases"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "persistence": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Serviço degradado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "persistence",
+                    "databases"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "persistence": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pagamento/carteira": {
+      "get": {
+        "summary": "Saldo e transações da carteira do aluno.",
+        "responses": {
+          "200": {
+            "description": "Carteira do usuário autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "perfil",
+                    "transacoes",
+                    "pagamentoIndisponivel"
+                  ],
+                  "properties": {
+                    "perfil": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "nome",
+                        "saldo"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "nome": {
+                          "type": "string"
+                        },
+                        "vinculo": {
+                          "type": "string"
+                        },
+                        "unidade": {
+                          "type": "string"
+                        },
+                        "saldo": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "transacoes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "tipo",
+                          "valor"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "tipo": {
+                            "type": "string"
+                          },
+                          "valor": {
+                            "type": "number"
+                          },
+                          "descricao": {
+                            "type": "string"
+                          },
+                          "saldoApos": {
+                            "type": "number"
+                          },
+                          "criadoEm": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "pagamentoIndisponivel": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Carteira não encontrada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pagamento/carteira/{usuarioId}/reconstruir": {
+      "post": {
+        "summary": "Reconstrói o saldo da carteira a partir do ledger (gestão).",
+        "description": "Replay do saldo com snapshot nos eventos do ledger; o extrato transacoes_carteira não é alterado.",
+        "parameters": [
+          {
+            "name": "usuarioId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saldo reconstruído e snapshot regravado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "usuarioId",
+                    "saldo",
+                    "eventosReplayados"
+                  ],
+                  "properties": {
+                    "usuarioId": {
+                      "type": "string"
+                    },
+                    "saldo": {
+                      "type": "number"
+                    },
+                    "eventosReplayados": {
+                      "type": "number"
+                    },
+                    "snapshotEventoId": {
+                      "description": "ID do último evento compactado; nulo se a carteira não tiver eventos.",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Carteira não encontrada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pagamento/carteira/recarga": {
+      "post": {
+        "summary": "Recarrega a carteira do aluno.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "valor"
+                ],
+                "properties": {
+                  "valor": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Carteira após a recarga.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "perfil",
+                    "transacoes",
+                    "pagamentoIndisponivel"
+                  ],
+                  "properties": {
+                    "perfil": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "nome",
+                        "saldo"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "nome": {
+                          "type": "string"
+                        },
+                        "vinculo": {
+                          "type": "string"
+                        },
+                        "unidade": {
+                          "type": "string"
+                        },
+                        "saldo": {
+                          "type": "number"
+                        }
+                      }
+                    },
+                    "transacoes": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "tipo",
+                          "valor"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "tipo": {
+                            "type": "string"
+                          },
+                          "valor": {
+                            "type": "number"
+                          },
+                          "descricao": {
+                            "type": "string"
+                          },
+                          "saldoApos": {
+                            "type": "number"
+                          },
+                          "criadoEm": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "pagamentoIndisponivel": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Valor inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pagamento/servico-status": {
+      "get": {
+        "summary": "Estado da simulação de indisponibilidade (gestão).",
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "pagamentoIndisponivel"
+                  ],
+                  "properties": {
+                    "pagamentoIndisponivel": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pagamento/simulacao-falha": {
+      "post": {
+        "summary": "Liga/desliga a simulação de indisponibilidade (gestão).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "indisponivel"
+                ],
+                "properties": {
+                  "indisponivel": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "pagamentoIndisponivel"
+                  ],
+                  "properties": {
+                    "pagamentoIndisponivel": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/pagamento/cobrar": {
+      "post": {
+        "summary": "ADR-018 (BR-11): cobrança do Núcleo via API do serviço Pagamento.",
+        "description": "API de serviço para serviço. `paymentAttemptId` é a chave de idempotência e `correlationId` também viaja no cabeçalho X-Correlation-Id.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["usuarioId", "codigoPedido", "paymentAttemptId", "valor", "correlationId"],
+                "properties": {
+                  "usuarioId": { "type": "string" },
+                  "codigoPedido": { "type": "string" },
+                  "paymentAttemptId": { "type": "string" },
+                  "valor": { "type": "number" },
+                  "correlationId": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resultado da cobrança (aprovada, recusada ou idempotente).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok"],
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "saldoApos": { "type": "number" },
+                    "codigoErro": { "type": "string" },
+                    "motivo": { "type": "string" },
+                    "idempotente": { "type": "boolean" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de cobrança inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/pagamento/estornar": {
+      "post": {
+        "summary": "ADR-018 (BR-11): estorno chamado pelo Núcleo via API.",
+        "description": "Compensação idempotente pela mesma chave da cobrança (`codigoPedido::paymentAttemptId`).",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["usuarioId", "codigoPedido", "paymentAttemptId", "valor", "correlationId", "motivo"],
+                "properties": {
+                  "usuarioId": { "type": "string" },
+                  "codigoPedido": { "type": "string" },
+                  "paymentAttemptId": { "type": "string" },
+                  "valor": { "type": "number" },
+                  "correlationId": { "type": "string" },
+                  "motivo": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Saldo após o estorno.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["saldo"],
+                  "properties": { "saldo": { "type": "number" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de estorno inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/pagamento/perfil/{usuarioId}": {
+      "get": {
+        "summary": "ADR-018 (BR-11): consulta de perfil/carteira para a SAGA do Núcleo.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "usuarioId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Perfil do comensal.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "nome", "saldo"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "nome": { "type": "string" },
+                    "vinculo": { "type": "string" },
+                    "unidade": { "type": "string" },
+                    "saldo": { "type": "number" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Perfil não encontrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

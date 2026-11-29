@@ -4,6 +4,7 @@ const SENHA = 'E2E123!';
 const GESTOR = 'gestor@ru.ufla.br';
 const ALUNO = 'ana.clara@estudante.ufla.br';
 const COZINHA = 'cozinha@ru.ufla.br';
+const DOCENTE = 'carlos.eduardo@ufla.br';
 
 const nav = (page: import('@playwright/test').Page) =>
   page.getByRole('navigation', { name: 'Navegação do sistema' });
@@ -130,5 +131,128 @@ test.describe.serial('RU Digital — fluxo ponta a ponta', () => {
     });
     expect(replay.ok()).toBeTruthy();
     expect(((await replay.json()) as { eventosProcessados: number }).eventosProcessados).toBeGreaterThan(0);
+  });
+
+  test('health checks separados e BFF degradado sem 500 com Pagamento indisponível', async ({
+    request,
+  }) => {
+    const vivo = await request.get('/health/live');
+    expect(vivo.status()).toBe(200);
+    expect((await vivo.json()) as { status: string }).toMatchObject({ status: 'ok' });
+
+    const pronto = await request.get('/health/ready');
+    expect(pronto.status()).toBe(200);
+    const prontoJson = (await pronto.json()) as {
+      contexts: Record<string, { status: string }>;
+    };
+    for (const contexto of ['pedido', 'pagamento', 'preparo']) {
+      expect(prontoJson.contexts[contexto].status).toBe('up');
+    }
+
+    // Compatibilidade: /api/health continua respondendo como antes.
+    expect((await request.get('/api/health')).ok()).toBeTruthy();
+
+    const gestorToken = await tokenApi(request, GESTOR);
+    const headersGestor = { Authorization: `Bearer ${gestorToken}` };
+    await request.post('/api/pagamento/simulacao-falha', {
+      headers: headersGestor,
+      data: { indisponivel: true },
+    });
+
+    try {
+      const degradado = await request.get('/health/ready');
+      expect(degradado.status()).toBe(503);
+      const degradadoJson = (await degradado.json()) as {
+        contexts: Record<string, { status: string }>;
+      };
+      expect(degradadoJson.contexts.pagamento.status).toBe('degraded');
+      expect(degradadoJson.contexts.pedido.status).toBe('up');
+
+      const alunoToken = await tokenApi(request, ALUNO);
+      const bff = await request.get('/api/bff/meus-pedidos', {
+        headers: { Authorization: `Bearer ${alunoToken}` },
+      });
+      expect(bff.status()).toBe(200);
+      expect((await bff.json()) as { degradado: boolean; pedidos: unknown[] }).toMatchObject({
+        degradado: true,
+      });
+    } finally {
+      await request.post('/api/pagamento/simulacao-falha', {
+        headers: headersGestor,
+        data: { indisponivel: false },
+      });
+    }
+  });
+
+  test('retomada de SAGA sob demanda exige papel de gestão', async ({ request }) => {
+    const semToken = await request.post('/api/saga/retomar');
+    expect(semToken.status()).toBe(401);
+
+    const alunoToken = await tokenApi(request, ALUNO);
+    const semPermissao = await request.post('/api/saga/retomar', {
+      headers: { Authorization: `Bearer ${alunoToken}` },
+    });
+    expect(semPermissao.status()).toBe(403);
+
+    const gestorToken = await tokenApi(request, GESTOR);
+    const retomada = await request.post('/api/saga/retomar', {
+      headers: { Authorization: `Bearer ${gestorToken}` },
+    });
+    expect(retomada.ok()).toBeTruthy();
+    const corpo = (await retomada.json()) as {
+      ok: boolean;
+      encontradas: number;
+      concluidas: number;
+      compensadas: number;
+    };
+    expect(corpo.ok).toBe(true);
+    expect(corpo.encontradas).toBeGreaterThanOrEqual(0);
+    expect(corpo.concluidas).toBeGreaterThanOrEqual(0);
+    expect(corpo.compensadas).toBeGreaterThanOrEqual(0);
+  });
+
+  test('API interna de Pagamento cobra e estorna com idempotência (BR-11)', async ({ request }) => {
+    await request.post('/api/auth/claim-password', {
+      data: { email: DOCENTE, senha: SENHA },
+    });
+    const token = await tokenApi(request, DOCENTE);
+    const headers = { Authorization: `Bearer ${token}` };
+    const carteira = await request.get('/api/pagamento/carteira', { headers });
+    expect(carteira.ok()).toBeTruthy();
+    const saldoInicial = ((await carteira.json()) as { perfil: { saldo: number } }).perfil.saldo;
+
+    const chave = `BR11-E2E-${Date.now()}`;
+    const entrada = {
+      usuarioId: 'docente-01',
+      codigoPedido: `RU-${chave}`,
+      paymentAttemptId: chave,
+      valor: 1,
+      correlationId: `E2E-${chave}`,
+    };
+    const primeira = await request.post('/internal/pagamento/cobrar', { data: entrada });
+    expect(primeira.ok()).toBeTruthy();
+    expect((await primeira.json()) as { ok: boolean }).toMatchObject({ ok: true });
+
+    const repetida = await request.post('/internal/pagamento/cobrar', { data: entrada });
+    expect(repetida.ok()).toBeTruthy();
+    expect((await repetida.json()) as { idempotente?: boolean }).toMatchObject({
+      idempotente: true,
+    });
+
+    const estorno = { ...entrada, motivo: 'Estorno E2E BR-11' };
+    const primeiroEstorno = await request.post('/internal/pagamento/estornar', {
+      data: estorno,
+    });
+    expect(primeiroEstorno.ok()).toBeTruthy();
+    const segundoEstorno = await request.post('/internal/pagamento/estornar', {
+      data: estorno,
+    });
+    expect(segundoEstorno.ok()).toBeTruthy();
+    expect(await segundoEstorno.json()).toEqual(await primeiroEstorno.json());
+
+    const carteiraFinal = await request.get('/api/pagamento/carteira', { headers });
+    expect(
+      ((await carteiraFinal.json()) as { perfil: { saldo: number } }).perfil.saldo
+    ).toBe(saldoInicial);
   });
 });

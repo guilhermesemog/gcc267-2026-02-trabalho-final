@@ -1,0 +1,1314 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "RU Digital — Preparo",
+    "version": "1.0.0",
+    "description": "Turnos, fila da cozinha e retirada no balcão. Token obtido no perfil núcleo."
+  },
+  "servers": [
+    {
+      "url": "http://localhost:3002"
+    }
+  ],
+  "x-service-role": "preparo",
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/cozinha/fila": {
+      "get": {
+        "summary": "Nova (spec reduzida): fila da cozinha; alias de /api/preparo/fila (ADR-017).",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Fila de pedidos confirmados.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["fila"],
+                  "properties": {
+                    "fila": { "type": "array", "items": { "type": "object", "required": [], "properties": {} } }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/live": {
+      "get": {
+        "summary": "Liveness do processo, independente de dependências.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Processo vivo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/ready": {
+      "get": {
+        "summary": "Readiness por contexto (Pedido, Pagamento e Preparo).",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Todos os contextos disponíveis.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "ok",
+                    "mode",
+                    "databases",
+                    "contexts"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {
+                        "pedido": {
+                          "type": "string"
+                        },
+                        "pagamento": {
+                          "type": "string"
+                        },
+                        "preparo": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "contexts": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Algum contexto degradado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "ok",
+                    "mode",
+                    "databases",
+                    "contexts"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "mode": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {
+                        "pedido": {
+                          "type": "string"
+                        },
+                        "pagamento": {
+                          "type": "string"
+                        },
+                        "preparo": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "contexts": {
+                      "type": "object",
+                      "required": [
+                        "pedido",
+                        "pagamento",
+                        "preparo"
+                      ],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/health": {
+      "get": {
+        "summary": "Healthcheck público legado, mantido para compatibilidade.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Serviço disponível.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "persistence",
+                    "databases"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "persistence": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Serviço degradado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "status",
+                    "service",
+                    "persistence",
+                    "databases"
+                  ],
+                  "properties": {
+                    "status": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "persistence": {
+                      "type": "string"
+                    },
+                    "databases": {
+                      "type": "object",
+                      "required": [],
+                      "properties": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preparo/turnos": {
+      "get": {
+        "summary": "Turnos disponíveis, opcionalmente filtrados por data/refeição.",
+        "parameters": [
+          {
+            "name": "data",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "refeicao",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "turnos"
+                  ],
+                  "properties": {
+                    "turnos": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "data",
+                          "refeicao",
+                          "capacidade"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "data": {
+                            "type": "string"
+                          },
+                          "refeicao": {
+                            "type": "string"
+                          },
+                          "inicio": {
+                            "type": "string"
+                          },
+                          "fim": {
+                            "type": "string"
+                          },
+                          "capacidade": {
+                            "type": "number"
+                          },
+                          "vagasDisponiveis": {
+                            "type": "number"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Cria turno (gestão).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "data",
+                  "refeicao",
+                  "inicio",
+                  "fim",
+                  "capacidade"
+                ],
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "turno"
+                  ],
+                  "properties": {
+                    "turno": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "data",
+                        "refeicao",
+                        "capacidade"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "data": {
+                          "type": "string"
+                        },
+                        "refeicao": {
+                          "type": "string"
+                        },
+                        "inicio": {
+                          "type": "string"
+                        },
+                        "fim": {
+                          "type": "string"
+                        },
+                        "capacidade": {
+                          "type": "number"
+                        },
+                        "vagasDisponiveis": {
+                          "type": "number"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Turno incompleto ou inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preparo/meus-pedidos": {
+      "get": {
+        "summary": "Pedidos do aluno na fila.",
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "fila"
+                  ],
+                  "properties": {
+                    "fila": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "status"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "usuarioId": {
+                            "type": "string"
+                          },
+                          "codigoRetirada": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preparo/fila": {
+      "get": {
+        "summary": "Fila da cozinha.",
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "fila"
+                  ],
+                  "properties": {
+                    "fila": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "status"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "status": {
+                            "type": "string"
+                          },
+                          "usuarioId": {
+                            "type": "string"
+                          },
+                          "codigoRetirada": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Sem permissão.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preparo/fila/{id}": {
+      "get": {
+        "summary": "Detalhe de um item da fila.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item"
+                  ],
+                  "properties": {
+                    "item": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "usuarioId": {
+                          "type": "string"
+                        },
+                        "codigoRetirada": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pedido não encontrado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preparo/fila/{id}/status": {
+      "patch": {
+        "summary": "Avança o status do preparo.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "status"
+                ],
+                "properties": {
+                  "status": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item"
+                  ],
+                  "properties": {
+                    "item": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "usuarioId": {
+                          "type": "string"
+                        },
+                        "codigoRetirada": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Status inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Transição não permitida.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/preparo/balcao/retirada": {
+      "post": {
+        "summary": "Retirada por código no balcão.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "codigo"
+                ],
+                "properties": {
+                  "codigo": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resposta JSON.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item"
+                  ],
+                  "properties": {
+                    "item": {
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string"
+                        },
+                        "usuarioId": {
+                          "type": "string"
+                        },
+                        "codigoRetirada": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Código ausente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Não autenticado.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Retirada duplicada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Código inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "code": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/reservar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): reserva de porção chamada pelo Núcleo via API do serviço Preparo.",
+        "description": "API de serviço para serviço. `pedidoId` é a chave de idempotência e `correlationId` também viaja no cabeçalho X-Correlation-Id.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pedidoId", "correlationId"],
+                "properties": {
+                  "pedidoId": { "type": "string" },
+                  "turnoId": { "type": "string" },
+                  "correlationId": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Reserva criada ou já existente para o pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok"],
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "reserva": {
+                      "type": "object",
+                      "required": ["id", "pedidoId", "turnoId", "estado", "expiraEm", "correlationId"],
+                      "properties": {
+                        "id": { "type": "string" },
+                        "pedidoId": { "type": "string" },
+                        "turnoId": { "type": "string" },
+                        "estado": { "type": "string" },
+                        "expiraEm": { "type": "string" },
+                        "correlationId": { "type": "string" },
+                        "criadoEm": { "type": "string" }
+                      }
+                    },
+                    "codigoErro": { "type": "string" },
+                    "motivo": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de reserva inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/liberar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): compensação da SAGA libera a porção reservada.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pedidoId", "correlationId"],
+                "properties": { "pedidoId": { "type": "string" }, "correlationId": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Indica se havia reserva ativa para liberar.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["liberada"],
+                  "properties": { "liberada": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de liberação inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/confirmar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): confirma a reserva após o pagamento aprovado.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pedidoId", "correlationId"],
+                "properties": { "pedidoId": { "type": "string" }, "correlationId": { "type": "string" } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Indica se a reserva foi confirmada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["confirmada"],
+                  "properties": { "confirmada": { "type": "boolean" } }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de confirmação inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/reserva/{pedidoId}": {
+      "get": {
+        "summary": "ADR-018 (BR-12): consulta da reserva usada na retomada da SAGA.",
+        "security": [],
+        "parameters": [
+          { "name": "pedidoId", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reserva do pedido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "pedidoId", "turnoId", "estado", "expiraEm", "correlationId"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "pedidoId": { "type": "string" },
+                    "turnoId": { "type": "string" },
+                    "estado": { "type": "string" },
+                    "expiraEm": { "type": "string" },
+                    "correlationId": { "type": "string" },
+                    "criadoEm": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Reserva não encontrada.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/enfileirar": {
+      "post": {
+        "summary": "ADR-018 (BR-12): pedido confirmado enviado para a fila da cozinha.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["codigoPedido", "comandaId", "usuarioId", "usuarioNome", "itens", "correlationId"],
+                "properties": {
+                  "codigoPedido": { "type": "string" },
+                  "comandaId": { "type": "string" },
+                  "usuarioId": { "type": "string" },
+                  "usuarioNome": { "type": "string" },
+                  "itens": { "type": "array", "items": { "type": "object" } },
+                  "observacao": { "type": "string" },
+                  "codigoRetirada": { "type": "string" },
+                  "correlationId": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Item criado na fila da cozinha.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["id", "comandaId", "status"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "codigoPedido": { "type": "string" },
+                    "comandaId": { "type": "string" },
+                    "usuarioId": { "type": "string" },
+                    "usuarioNome": { "type": "string" },
+                    "itensResumo": { "type": "string" },
+                    "status": { "type": "string" },
+                    "codigoRetirada": { "type": "string" },
+                    "correlationId": { "type": "string" },
+                    "criadoEm": { "type": "string" },
+                    "atualizadoEm": { "type": "string" }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Payload de enfileiramento inválido.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "type": "string" } }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/internal/preparo/fila": {
+      "get": {
+        "summary": "ADR-018 (BR-12): fila da cozinha consultada pelo Núcleo/BFF via API.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Fila de pedidos confirmados.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["fila"],
+                  "properties": {
+                    "fila": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["id", "comandaId", "status"],
+                        "properties": {
+                          "id": { "type": "string" },
+                          "comandaId": { "type": "string" },
+                          "status": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

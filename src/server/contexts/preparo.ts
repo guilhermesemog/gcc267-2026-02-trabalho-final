@@ -1,4 +1,4 @@
-import { Pool } from 'pg';
+import { Pool, PoolClient } from 'pg';
 import {
   ItemComanda,
   ItemPreparo,
@@ -8,6 +8,7 @@ import {
   Turno,
 } from '../../types/ru';
 import { getContextPool, waitForPoolReady } from '../db/pools';
+import { drenarOutbox, SQL_CRIAR_OUTBOX } from '../readmodel/outbox';
 import { publicarEvento } from '../readmodel/readModel';
 
 // Armazenamento isolado em memória (fallback quando DATABASE_URL_PREPARO não estiver definida)
@@ -287,6 +288,9 @@ async function initSchemaAndSeed(pool: Pool): Promise<void> {
         subtotal DOUBLE PRECISION NOT NULL
       );
     `);
+
+    // BR-01: outbox no mesmo banco do agregado (eventos gravados na transação do comando).
+    await client.query(SQL_CRIAR_OUTBOX);
 
     await client.query(`CREATE SEQUENCE IF NOT EXISTS seq_preparo START WITH 4;`);
 
@@ -840,7 +844,7 @@ export const preparoContext = {
 
   async atualizarStatus(preparoId: string, novoStatus: StatusPreparo): Promise<ItemPreparo> {
     const pool = getContextPool('preparo');
-    const emitirEvento = async (item: ItemPreparo) => {
+    const emitirEvento = async (item: ItemPreparo, client?: PoolClient) => {
       const eventType =
         item.status === 'em_preparo'
           ? 'PreparoIniciado'
@@ -850,13 +854,16 @@ export const preparoContext = {
               ? 'PedidoRetirado'
               : null;
       if (!eventType) return;
-      await publicarEvento({
-        eventType,
-        correlationId: item.correlationId,
-        aggregateId: item.comandaId,
-        context: 'Preparo',
-        payload: { codigo: item.codigoPedido },
-      });
+      await publicarEvento(
+        {
+          eventType,
+          correlationId: item.correlationId,
+          aggregateId: item.comandaId,
+          context: 'Preparo',
+          payload: { codigo: item.codigoPedido },
+        },
+        client
+      );
     };
     if (!pool) {
       const item = filaPreparoStore.get(preparoId);
@@ -903,16 +910,28 @@ export const preparoContext = {
     }
 
     const now = new Date().toISOString();
-    await pool.query(
-      `UPDATE fila_preparo SET status = $2, atualizado_em = $3 WHERE id = $1`,
-      [preparoId, novoStatus, now]
-    );
-    const atualizado: ItemPreparo = {
-      ...atual,
-      status: novoStatus,
-      atualizadoEm: now,
-    };
-    await emitirEvento(atualizado);
-    return atualizado;
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        `UPDATE fila_preparo SET status = $2, atualizado_em = $3 WHERE id = $1`,
+        [preparoId, novoStatus, now]
+      );
+      const atualizado: ItemPreparo = {
+        ...atual,
+        status: novoStatus,
+        atualizadoEm: now,
+      };
+      // Estado do agregado e evento na mesma transação; publicação acontece após o COMMIT.
+      await emitirEvento(atualizado, client);
+      await client.query('COMMIT');
+      await drenarOutbox();
+      return atualizado;
+    } catch (erro) {
+      await client.query('ROLLBACK');
+      throw erro;
+    } finally {
+      client.release();
+    }
   },
 };

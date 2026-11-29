@@ -139,14 +139,17 @@ describe('RF-08 — cancelamento pelo comensal', () => {
   });
 
   it('respeita o prazo mínimo antes do turno', async () => {
+    // O cardápio seed usa a data real na inicialização: congele o relógio no mesmo dia,
+    // para que o teste não dependa da data em que a suíte é executada (BR-02).
+    const hoje = new Date().toISOString().slice(0, 10);
     vi.useFakeTimers();
-    const agora = new Date('2026-11-28T12:00:00.000Z');
+    const agora = new Date(`${hoje}T12:00:00.000Z`);
     vi.setSystemTime(agora);
     const inicioTurno = new Date(agora.getTime() + 10 * 60 * 1000);
     const inicio = `${String(inicioTurno.getHours()).padStart(2, '0')}:${String(inicioTurno.getMinutes()).padStart(2, '0')}`;
     const id = await criarUsuario();
     const turno = await preparoContext.criarTurno({
-      data: `${inicioTurno.getFullYear()}-${String(inicioTurno.getMonth() + 1).padStart(2, '0')}-${String(inicioTurno.getDate()).padStart(2, '0')}`,
+      data: hoje,
       refeicao: 'almoço',
       inicio,
       fim: inicio,
